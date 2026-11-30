@@ -66,6 +66,12 @@
   not touch: axios (direct), form-data and follow-redirects (via axios),
   fast-uri (via electron-store) and xlsx (direct, no fix upstream). Update
   axios, and replace or contain xlsx (it only writes the queue export).
+- Migration queue: a throw from onFileUpdate/onProgress while recording a
+  skip or a success (inside _uploadFile's inner try) is treated as an upload
+  error: an uploaded file is marked failed, kept out of history, and retried
+  if the message looks retryable. Move that bookkeeping out of the upload's
+  try. Also, a throw on the retry update skips the back-off (bounded by
+  maxRetries).
 - Updater: a config.json that cannot be written makes launches look like
   first launches. startUpdates() reads lastLaunchedVersion and then fails
   to record the new one, so if the key was never written every launch is a

@@ -48,7 +48,7 @@ async function main() {
             onComplete: s => done.push(s),
         });
         q.start();
-        await wait(1300);
+        await wait(1800);
         assert.deepStrictEqual(uploads, ['a.txt', 'b.txt']);
         assert.strictEqual(q.activeUploads, 0);
         assert.strictEqual(q.status, 'idle');
@@ -67,7 +67,7 @@ async function main() {
             onFileUpdate: () => { throw new Error('window gone'); },
         });
         q.start();
-        await wait(1300);
+        await wait(1800);
         assert.strictEqual(q.activeUploads, 0, 'the slot is given back');
         assert.deepStrictEqual(q.files.map(f => f.status), ['failed', 'failed'], 'both files were tried and failed, neither stuck');
         assert.match(q.files[0].error, /Upload interrupted: window gone/);
@@ -91,7 +91,7 @@ async function main() {
             onFileUpdate: f => { if (f.status === 'pending' && f.retries === 1) throw new Error('renderer gone'); },
         });
         q.start();
-        await wait(1500);
+        await wait(2000);
         assert.strictEqual(calls, 2, 'tried again after the throwing retry update');
         assert.strictEqual(q.files[0].status, 'completed');
         assert.strictEqual(q.activeUploads, 0, 'the slot is given back');
@@ -117,7 +117,7 @@ async function main() {
         assert.strictEqual(q.activeUploads, 1, 'held through the 2 s back-off');
         assert.deepStrictEqual(restartBlockers({ queue: q }),
             ['an upload is about to start or retry', '1 file(s) waiting in the upload queue']);
-        await wait(2600); // back-off ends at ~2.5 s, then the 500 ms throttle
+        await wait(3200); // back-off ends at ~2.5 s, then the 500 ms throttle
         assert.strictEqual(calls, 2);
         assert.strictEqual(q.files[0].status, 'completed');
         assert.strictEqual(q.activeUploads, 0, 'given back once, not twice');

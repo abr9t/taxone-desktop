@@ -348,7 +348,7 @@ Three-tab interface: **Import**, **Queue**, **History**.
 - `flushSave()` called on `before-quit` event
 
 **Crash recovery:**
-- On construct: `_recoverCrashedUploads()` resets any `uploading` files back to `pending`, and a saved `running` status loads as `idle` (a quit or crash mid-run left it; `start()` returns early on `running`, so keeping it would strand every pending file). A saved `paused` is kept
+- On construct: `_recoverCrashedUploads()` resets any `uploading` files back to `pending`, and a saved `running` status loads as `idle` (a quit or crash mid-run left it; `start()` returns early on `running`, so keeping it would strand every pending file). A saved `paused` is kept at construction, but `autoResume()` still starts a paused queue that has pending files (BACKLOG.md)
 - `autoResume()` called after init — starts queue if pending/uploading files exist
 
 **Upload concurrency & throttling:**

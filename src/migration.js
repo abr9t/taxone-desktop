@@ -95,7 +95,8 @@ class MigrationQueue {
         // A quit or crash mid-run leaves 'running' saved, and start() returns
         // early on it, so autoResume() would upload nothing and pending files
         // would wait for good. Nothing runs before start(): load it as idle.
-        // A saved 'paused' is kept.
+        // A saved 'paused' is kept here (autoResume() still ignores it;
+        // BACKLOG.md).
         if (this._status === QUEUE_STATUS.RUNNING) {
             this._status = QUEUE_STATUS.IDLE;
             this.store.set('status', QUEUE_STATUS.IDLE);
@@ -588,7 +589,10 @@ class MigrationQueue {
             }
         } catch (err) {
             // Only bookkeeping gets here (a callback threw inside
-            // _updateFile); upload errors are handled above. A file left
+            // _updateFile outside the upload's own try: marking the file
+            // uploading, or the retry/failure update). A throw while
+            // recording a skip or a success still lands in the catch above
+            // and is treated as an upload error (pre-existing; BACKLOG.md). A file left
             // marked uploading would never be picked up again and would count
             // as "uploading" for good, so it fails instead: Retry and the
             // reconnect loop can bring it back.
