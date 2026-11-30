@@ -92,6 +92,14 @@ class MigrationQueue {
 
         this.activeUploads = 0;
         this._status = this.store.get('status', QUEUE_STATUS.IDLE);
+        // A quit or crash mid-run leaves 'running' saved, and start() returns
+        // early on it, so autoResume() would upload nothing and pending files
+        // would wait for good. Nothing runs before start(): load it as idle.
+        // A saved 'paused' is kept.
+        if (this._status === QUEUE_STATUS.RUNNING) {
+            this._status = QUEUE_STATUS.IDLE;
+            this.store.set('status', QUEUE_STATUS.IDLE);
+        }
 
         // Per-batch counters — reset on each start()
         this._batchCompleted = 0;
@@ -487,92 +495,124 @@ class MigrationQueue {
         this.onProgress(this.getStats());
     }
 
+    /**
+     * Uploads one file in a slot _processNext() has already taken
+     * (activeUploads++). Every path gives the slot back exactly once: at the
+     * end (the finally below), or after the back-off delay for a retry. The
+     * finally is what keeps a throwing onFileUpdate/onProgress callback
+     * (called by _updateFile) from holding the slot for good, which stalled a
+     * concurrency-1 queue and made restartBlockers() refuse every restart.
+     */
     async _uploadFile(file) {
-        // Throttle: small delay to avoid overwhelming the server
-        await new Promise(resolve => setTimeout(resolve, 500));
-
-        // Mark as uploading
-        this._updateFile(file.id, { status: FILE_STATUS.UPLOADING, error: null });
-
+        let releasedLater = false;
         try {
-            // Check file still exists on disk
-            if (!fs.existsSync(file.absolutePath)) {
-                throw new Error('File no longer exists on disk');
-            }
+            // Throttle: small delay to avoid overwhelming the server
+            await new Promise(resolve => setTimeout(resolve, 500));
 
-            const result = await this.uploadFn({
-                absolutePath: file.absolutePath,
-                clientId: file.clientId,
-                folderPath: file.folderPath === '.' ? '' : file.folderPath,
-                filename: file.filename,
-            });
+            // Mark as uploading
+            this._updateFile(file.id, { status: FILE_STATUS.UPLOADING, error: null });
 
-            // Server says this file already exists — skip it
-            if (result.skipped) {
+            try {
+                // Check file still exists on disk
+                if (!fs.existsSync(file.absolutePath)) {
+                    throw new Error('File no longer exists on disk');
+                }
+
+                const result = await this.uploadFn({
+                    absolutePath: file.absolutePath,
+                    clientId: file.clientId,
+                    folderPath: file.folderPath === '.' ? '' : file.folderPath,
+                    filename: file.filename,
+                });
+
+                // Server says this file already exists — skip it
+                if (result.skipped) {
+                    this._updateFile(file.id, {
+                        status: FILE_STATUS.SKIPPED,
+                        error: 'Already exists in Quework',
+                        documentId: result.document_id,
+                    });
+                    this._batchSkipped++;
+                    return;
+                }
+
+                // Success
                 this._updateFile(file.id, {
-                    status: FILE_STATUS.SKIPPED,
-                    error: 'Already exists in Quework',
+                    status: FILE_STATUS.COMPLETED,
                     documentId: result.document_id,
+                    uploadedAt: new Date().toISOString(),
                 });
-                this._batchSkipped++;
-                this.activeUploads--;
-                this._processNext();
-                return;
-            }
+                this._batchCompleted++;
 
-            // Success
-            this._updateFile(file.id, {
-                status: FILE_STATUS.COMPLETED,
-                documentId: result.document_id,
-                uploadedAt: new Date().toISOString(),
-            });
-            this._batchCompleted++;
+                // Add to history
+                this._history.unshift({
+                    id: file.id,
+                    filename: file.filename,
+                    clientName: file.clientName,
+                    clientId: file.clientId,
+                    documentId: result.document_id,
+                    uploadedAt: new Date().toISOString(),
+                });
+                // Keep history capped at 5000
+                if (this._history.length > 5000) this._history.length = 5000;
+                this._scheduleHistorySave();
 
-            // Add to history
-            this._history.unshift({
-                id: file.id,
-                filename: file.filename,
-                clientName: file.clientName,
-                clientId: file.clientId,
-                documentId: result.document_id,
-                uploadedAt: new Date().toISOString(),
-            });
-            // Keep history capped at 5000
-            if (this._history.length > 5000) this._history.length = 5000;
-            this._scheduleHistorySave();
+            } catch (err) {
+                console.error('[upload] error details:', err.response?.status, err.response?.data, err.message);
+                const retries = (file.retries || 0) + 1;
+                const isRetryable = this._isRetryableError(err);
 
-        } catch (err) {
-            console.error('[upload] error details:', err.response?.status, err.response?.data, err.message);
-            const retries = (file.retries || 0) + 1;
-            const isRetryable = this._isRetryableError(err);
+                if (isRetryable && retries <= this.maxRetries) {
+                    // Exponential backoff: 2s, 4s, 8s
+                    const delay = Math.pow(2, retries) * 1000;
+                    this._updateFile(file.id, {
+                        status: FILE_STATUS.PENDING,
+                        retries,
+                        error: `Retry ${retries}/${this.maxRetries}: ${err.message}`,
+                    });
 
-            if (isRetryable && retries <= this.maxRetries) {
-                // Exponential backoff: 2s, 4s, 8s
-                const delay = Math.pow(2, retries) * 1000;
+                    // The slot stays held through the back-off (restartBlockers
+                    // reads it as "about to retry") and is given back here.
+                    setTimeout(() => this._releaseSlot(), delay);
+                    releasedLater = true;
+                    return;
+                }
+
+                // Permanent failure
                 this._updateFile(file.id, {
-                    status: FILE_STATUS.PENDING,
+                    status: FILE_STATUS.FAILED,
                     retries,
-                    error: `Retry ${retries}/${this.maxRetries}: ${err.message}`,
+                    error: err.message || 'Upload failed',
                 });
-
-                setTimeout(() => {
-                    this.activeUploads--;
-                    this._processNext();
-                }, delay);
-                return; // Don't decrement activeUploads below
+                this._batchFailed++;
             }
-
-            // Permanent failure
-            this._updateFile(file.id, {
-                status: FILE_STATUS.FAILED,
-                retries,
-                error: err.message || 'Upload failed',
-            });
-            this._batchFailed++;
+        } catch (err) {
+            // Only bookkeeping gets here (a callback threw inside
+            // _updateFile); upload errors are handled above. A file left
+            // marked uploading would never be picked up again and would count
+            // as "uploading" for good, so it fails instead: Retry and the
+            // reconnect loop can bring it back.
+            console.error('[upload] could not record a file update:', err && err.message);
+            const entry = this._files.find(f => f.id === file.id);
+            if (entry && entry.status === FILE_STATUS.UPLOADING) {
+                entry.status = FILE_STATUS.FAILED;
+                entry.error = `Upload interrupted: ${(err && err.message) || err}`;
+                this._batchFailed++;
+                this._scheduleSave();
+            }
+        } finally {
+            if (!releasedLater) this._releaseSlot();
         }
+    }
 
+    /** Gives an upload slot back and moves the queue on. Never throws. */
+    _releaseSlot() {
         this.activeUploads--;
-        this._processNext();
+        try {
+            this._processNext();
+        } catch (err) {
+            console.error('[upload] could not move the queue on:', err && err.message);
+        }
     }
 
     _isRetryableError(err) {

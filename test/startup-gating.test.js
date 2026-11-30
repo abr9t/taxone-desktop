@@ -440,6 +440,44 @@ async function main() {
         assert.deepStrictEqual(seen.dialogs, []);
         ok("Restart to Update refuses for main.js's queue, unconfirmed files and confirm-window uploads, then installs");
     }
+
+    // ─── The version line ──────────────────────────────────────────
+    for (const [when, opts] of [['signed in', { serverUrl: NEW, token: 'tok' }], ['signed out', {}]]) {
+        await launch(opts);
+        const labels = seen.menu.map(i => i.label);
+        const at = labels.indexOf('Version 1.2.0');
+        assert.ok(at !== -1, `${when}: a version line in ${JSON.stringify(labels)}`);
+        assert.strictEqual(labels[at - 1], 'Quework Desktop', `${when}: right under the header`);
+        assert.strictEqual(seen.menu[at].enabled, false, `${when}: a label, not an action`);
+        assert.strictEqual(seen.menu[at].click, undefined);
+        ok(`the tray shows the running version under the header (${when})`);
+    }
+
+    // ─── Restart to Update after the update was withdrawn ──────────
+    {
+        await launch({ serverUrl: NEW, token: 'tok' });
+        const item = prefix => (seen.menu || []).find(i => typeof i.label === 'string' && i.label.startsWith(prefix));
+        autoUpdater.emit('update-downloaded', { version: '1.2.1' });
+        const stale = item('Restart to Update (1.2.1)');
+        assert.ok(stale, 'offered once downloaded');
+
+        // A check withdraws it (the latest release is now the older 1.2.0)
+        // while a menu built before still shows the item.
+        autoUpdater.checkForUpdates = async () => ({ isUpdateAvailable: false, updateInfo: { version: '1.2.0' } });
+        item('Check for Updates').click();
+        await tick();
+        assert.strictEqual(item('Restart to Update'), undefined, 'the rebuilt menu no longer offers it');
+
+        stale.click();
+        await tick();
+        assert.deepStrictEqual(seen.installs, [], 'nothing installs');
+        assert.strictEqual(seen.dialogs.length, 1);
+        const d = seen.dialogs.pop();
+        assert.strictEqual(d.title, 'Update no longer available');
+        assert.match(d.message, /withdrawn/);
+        assert.doesNotMatch(`${d.message} ${d.detail}`, /uploading or waiting/, 'not the work-in-flight wording');
+        ok('Restart to Update on a withdrawn update says it was withdrawn, not that files are uploading');
+    }
 }
 
 main().then(() => {

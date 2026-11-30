@@ -37,9 +37,8 @@ function queue(stats = {}, activeUploads = 0) {
 }
 
 {
-    // A persisted 'running' status is loaded at construction, and start()
-    // returns early on it (migration.js:94 and :341), so it stays until a
-    // pause() or clearQueue(). With no work behind it, it must not block.
+    // The queue's status is not a rule: the three counts are the work. A
+    // 'running' with no work behind it must not block.
     assert.deepStrictEqual(restartBlockers({ queue: queue({ queueStatus: 'running' }) }), []);
     ok("a stale 'running' flag with nothing pending or uploading does not block");
 }
@@ -77,13 +76,12 @@ for (const [name, state, why] of ALONE) {
 
 // ─── The real MigrationQueue with a persisted 'running' status ─────
 //
-// Why 'running' is not a blocker, shown on the real queue rather than
-// described: the status saved by a quit or crash mid-run is loaded at
-// construction (migration.js:94), and autoResume() -> start() returns early
-// because it already says running (migration.js:341). Nothing processes, and
-// start() cannot clear it; pause() or clearQueue() can. This pins today's
-// behaviour; the BACKLOG fix (reset a persisted 'running' in the
-// constructor) will have to update it.
+// A quit or crash mid-run leaves 'running' saved. MigrationQueue now loads
+// it as idle (src/migration.js constructor), so autoResume() starts the
+// queue, the stranded file uploads, and Restart to Update is allowed once it
+// has. Before that fix start() returned early on the saved 'running', the
+// pending file was never uploaded and every restart on that install was
+// refused (1 file waiting in the upload queue).
 
 async function persistedRunning(files) {
     const { installStubs } = require('./helpers/stubs');
@@ -95,9 +93,9 @@ async function persistedRunning(files) {
         stubs.store.set('files', files);
         const uploads = [];
         const q = new MigrationQueue({ uploadFn: async f => { uploads.push(f); return {}; }, concurrency: 1 });
-        q.autoResume();
+        const resumed = q.autoResume();
         await new Promise(r => setTimeout(r, 700)); // past the 500 ms throttle
-        return { q, uploads };
+        return { q, uploads, resumed };
     } finally {
         stubs.restore();
     }
@@ -107,39 +105,20 @@ const entry = (id, status) => ({ id, status, absolutePath: __filename, filename:
 
 async function realQueueCases() {
     {
-        const { q, uploads } = await persistedRunning([entry('a', 'completed'), entry('b', 'failed')]);
-        assert.strictEqual(q.status, 'running', "precondition: the persisted 'running' survives autoResume");
+        const { q, uploads, resumed } = await persistedRunning([entry('a', 'completed'), entry('b', 'failed')]);
+        assert.strictEqual(q.status, 'idle', "the persisted 'running' is not carried into this launch");
+        assert.strictEqual(resumed, false, 'nothing to resume');
         assert.deepStrictEqual(uploads, []);
         assert.deepStrictEqual(restartBlockers({ queue: q }), [], 'nothing pending or uploading: no blocker');
-        ok("real queue: a persisted 'running' with no work left does not block the restart");
+        ok("real queue: a persisted 'running' with no work left loads as idle and does not block the restart");
     }
     {
-        const { q, uploads } = await persistedRunning([entry('a', 'pending')]);
-        assert.strictEqual(q.status, 'running');
-        assert.deepStrictEqual(uploads, [], 'start() returned early: the pending file is never uploaded');
-        const reasons = restartBlockers({ queue: q });
-        assert.deepStrictEqual(reasons, ['1 file(s) waiting in the upload queue'], JSON.stringify(reasons));
-        ok("real queue: a pending file stranded by a persisted 'running' blocks the restart (BACKLOG: reset it at construction)");
-    }
-    {
-        // What does clear it: pause(), after which start() works again.
-        const { q, uploads } = await persistedRunning([entry('a', 'pending')]);
-        q.pause();
-        assert.strictEqual(q.status, 'paused', "pause() replaces the persisted 'running'");
-        q.start();
-        await new Promise(r => setTimeout(r, 700));
-        assert.strictEqual(uploads.length, 1, 'start() now runs, and the stranded file uploads');
-        assert.strictEqual(q.status, 'idle');
-        assert.deepStrictEqual(restartBlockers({ queue: q }), []);
-        ok("real queue: pause() clears a persisted 'running'; start() then uploads the stranded file and the restart is allowed");
-    }
-    {
-        // ...or clearQueue().
-        const { q } = await persistedRunning([entry('a', 'pending')]);
-        q.clearQueue();
-        assert.strictEqual(q.status, 'idle', "clearQueue() replaces the persisted 'running'");
-        assert.deepStrictEqual(restartBlockers({ queue: q }), []);
-        ok("real queue: clearQueue() clears a persisted 'running' too");
+        const { q, uploads, resumed } = await persistedRunning([entry('a', 'pending')]);
+        assert.strictEqual(resumed, true);
+        assert.strictEqual(uploads.length, 1, 'autoResume() uploads the stranded file');
+        assert.strictEqual(q.status, 'idle', 'and the queue finishes');
+        assert.deepStrictEqual(restartBlockers({ queue: q }), [], 'so the restart is allowed');
+        ok("real queue: a pending file left by a persisted 'running' uploads at launch, and the restart is then allowed");
     }
 }
 

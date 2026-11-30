@@ -45,16 +45,10 @@ function restartBlockers({ queue, unconfirmedFiles = 0, directUploads = 0 }) {
         if (stats.pending > 0) {
             reasons.push(`${stats.pending} file(s) waiting in the upload queue`);
         }
-        // Deliberately not the queue's 'running' flag. MigrationQueue loads
-        // its persisted status at construction (migration.js:94), and a quit
-        // or crash mid-run leaves 'running' saved. On the next launch
-        // autoResume() calls start(), which returns early because the status
-        // already says running (migration.js:341): _processNext() never runs
-        // and nothing uploads. start() cannot clear it; only pause() (to
-        // paused) or clearQueue() (to idle) does. Gating on it would refuse
-        // every restart on that install until the user pauses or clears the
-        // queue. The three counts above are the work. (BACKLOG.md: reset a
-        // persisted 'running' in the constructor.)
+        // Deliberately not the queue's 'running' flag: the three counts above
+        // are the work. A flag with nothing behind it would refuse a restart
+        // for no reason. (A 'running' saved by a quit or crash mid-run is
+        // reset to idle when MigrationQueue is constructed.)
     }
 
     if (unconfirmedFiles > 0) {

@@ -193,7 +193,7 @@ async function main() {
         assert.strictEqual(s.updater.autoInstallOnAppQuit, false, `${name}: not installed on quit`);
         assert.strictEqual(s.controller.downloadedVersion, null, `${name}: out of the tray`);
         assert.ok(s.logs.some(l => l.includes('1.2.1 is no longer offered')));
-        assert.deepStrictEqual(s.controller.restartToUpdate(), { ok: false, reasons: ['no update is ready to install'] });
+        assert.deepStrictEqual(s.controller.restartToUpdate(), { ok: false, noUpdate: true, reasons: ['no update is ready to install'] });
         assert.deepStrictEqual(s.updater.installs, []);
         ok(`withdrawn after a successful check: ${name}`);
     }
@@ -257,7 +257,7 @@ async function main() {
     // Restart to Update.
     {
         const s = setup();
-        assert.deepStrictEqual(s.controller.restartToUpdate(), { ok: false, reasons: ['no update is ready to install'] });
+        assert.deepStrictEqual(s.controller.restartToUpdate(), { ok: false, noUpdate: true, reasons: ['no update is ready to install'] });
         assert.deepStrictEqual(s.updater.installs, []);
         ok('Restart to Update with nothing downloaded does nothing');
     }
@@ -277,6 +277,7 @@ async function main() {
         assert.deepStrictEqual(s.updater.installs, [], `${name}: no install`);
         assert.ok(s.logs.some(l => l.includes('Restart to install 1.2.1 refused')));
         assert.strictEqual(s.controller.downloadedVersion, '1.2.1', 'still ready');
+        assert.strictEqual(r.noUpdate, undefined, `${name}: work in flight, not a missing update`);
         ok(`Restart to Update refuses with ${name}`);
     }
 

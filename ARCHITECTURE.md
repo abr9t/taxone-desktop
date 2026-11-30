@@ -348,13 +348,13 @@ Three-tab interface: **Import**, **Queue**, **History**.
 - `flushSave()` called on `before-quit` event
 
 **Crash recovery:**
-- On construct: `_recoverCrashedUploads()` resets any `uploading` files back to `pending`
+- On construct: `_recoverCrashedUploads()` resets any `uploading` files back to `pending`, and a saved `running` status loads as `idle` (a quit or crash mid-run left it; `start()` returns early on `running`, so keeping it would strand every pending file). A saved `paused` is kept
 - `autoResume()` called after init — starts queue if pending/uploading files exist
 
 **Upload concurrency & throttling:**
 - `concurrency: 1` — single upload at a time to prevent server overload
 - 500ms delay before each upload (`setTimeout` in `_uploadFile`) as additional throttle
-- Managed via `activeUploads` counter
+- Managed via `activeUploads` counter. `_uploadFile()` gives its slot back exactly once, in a `finally` (or, for a retry, when the back-off ends), so a throwing `onFileUpdate`/`onProgress` callback cannot hold it for good. If that throw leaves a file marked `uploading`, the file is marked `failed` ("Upload interrupted: …") so Retry can bring it back
 
 **Auto-start queue on enqueue:**
 - `enqueue()` calls `this.start()` at the end — no manual Start button needed to begin processing
@@ -846,6 +846,7 @@ Used by `MigrationQueue` class.
 | Item | Condition |
 |------|-----------|
 | Quework Desktop (disabled label) | Always |
+| Version x.y.z (disabled label) | Always — `app.getVersion()`, so staff can read which build they run |
 | File Upload | Always — opens migration window |
 | WATCH FOLDER (section header) | Always |
 | Status label (emoji + text) | Always — disconnected/watching/uploading/error |
@@ -853,7 +854,7 @@ Used by `MigrationQueue` class.
 | Open Watch Folder | When watch path exists |
 | N file(s) pending | When pending watch files > 0 |
 | Settings... | Always |
-| **Restart to Update (x.y.z)** | An update is downloaded and still offered — installs silently and relaunches, unless something is uploading or waiting (then a dialog says what) |
+| **Restart to Update (x.y.z)** | An update is downloaded and still offered — installs silently and relaunches, unless something is uploading or waiting (then a dialog says what). If a check withdrew the update after the menu was built, the click says it was withdrawn instead |
 | Check for Updates | Packaged builds — checks now and reports the result in a notification (greyed out as *Checking for Updates...* while a check runs) |
 | **Sign In** | When `status === 'disconnected'` |
 | **Sign Out** | When `status !== 'disconnected'` — clears token, sends auth-changed, shows login |
@@ -957,16 +958,13 @@ tray, `startUpdates()`, the host check, then the electron-updater load.
     (in memory only — a restart drops it) or a confirm-window upload. A queue
     that cannot be read blocks. Otherwise a dialog names what is in flight
     and the update stays ready. The queue's `running` status is deliberately
-    not a rule. `MigrationQueue` loads its persisted status at construction
-    (`migration.js:94`), and a quit or crash mid-run leaves `running` saved.
-    On the next launch `autoResume()` calls `start()`, which returns early
-    because the status already says running (`migration.js:341`), so
-    `_processNext()` never runs and nothing uploads. `start()` cannot clear
-    it; only `pause()` (to paused) or `clearQueue()` (to idle) does. Gating on
-    it would refuse every restart on that install until the user pauses or
-    clears the queue. (If pending files
-    are left in that stuck queue, the pending rule refuses anyway — see
-    `BACKLOG.md`.)
+    not a rule: the counts are the work. A `running` saved by a quit or crash
+    mid-run is reset to idle when `MigrationQueue` is constructed, so
+    `autoResume()` starts the queue at launch and any stranded pending file
+    uploads (before 1.3.1, `start()` returned early on the saved status and
+    that install refused every restart). If the update was withdrawn between
+    building the menu and the click, the dialog says so instead
+    (`restartToUpdate()` returns `noUpdate: true`).
 - **Never throws, never rejects unhandled.** Every check resolves; the
   download promise, which rejects on its own, is caught; an `'error'` emit
   cannot throw; tray, notification and installer failures are logged. If
