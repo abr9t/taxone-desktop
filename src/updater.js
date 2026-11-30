@@ -136,10 +136,12 @@ function createUpdateController({ updater, getRestartState, onChange = () => {},
 
     /**
      * "Restart to Update". Installs only if nothing is uploading or waiting.
-     * @returns {{ok: boolean, reasons?: string[]}}
+     * @returns {{ok: boolean, noUpdate?: boolean, reasons?: string[]}}
      */
     function restartToUpdate() {
-        if (!downloadedVersion) return { ok: false, reasons: ['no update is ready to install'] };
+        // noUpdate: nothing to install (never downloaded, or withdrawn by a
+        // check since the tray menu was built), as opposed to work in flight.
+        if (!downloadedVersion) return { ok: false, noUpdate: true, reasons: ['no update is ready to install'] };
         let reasons;
         try {
             reasons = restartBlockers(getRestartState());

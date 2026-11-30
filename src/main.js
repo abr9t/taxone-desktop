@@ -365,6 +365,8 @@ function updateTrayMenu(status) {
 
     const menu = Menu.buildFromTemplate([
         { label: 'Quework Desktop', enabled: false },
+        // So staff can read which build they run without opening anything.
+        { label: `Version ${app.getVersion()}`, enabled: false },
         { type: 'separator' },
         {
             label: '⬆ File Upload',
@@ -512,6 +514,21 @@ function restartToUpdate() {
     try {
         const result = updates.restartToUpdate();
         if (result.ok) return;
+        if (result.noUpdate) {
+            // The menu was built while an update was ready, and a check since
+            // withdrew it (src/update-policy.js decideAfterCheck). Nothing is
+            // in flight to wait for; say what happened instead.
+            if (tray) updateTrayMenu(trayStatus);
+            dialog.showMessageBox({
+                type: 'info',
+                buttons: ['OK'],
+                title: 'Update no longer available',
+                message: 'This update was withdrawn and will not be installed.',
+                detail: `Quework Desktop ${app.getVersion()} keeps running. `
+                    + 'A newer update installs the same way once it is ready.',
+            }).catch(err => debugLog(`[updater] Dialog failed: ${err.message}`));
+            return;
+        }
         dialog.showMessageBox({
             type: 'info',
             buttons: ['OK'],

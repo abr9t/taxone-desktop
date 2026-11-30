@@ -15,9 +15,6 @@
 - Desktop consent screen lists "Scan documents" and "Print files" permissions for
   Phase 2/3 features that do not exist yet.
 - App icons (assets/) still show the TaxOne "T".
-- Repo hygiene: .claude/settings.local.json and .idea/* are tracked. Untrack them
-  (git rm --cached) and add them to .gitignore; until then every commit has to
-  stage explicit paths to keep local edits out.
 - Settings: the Start-with-Windows checkbox reads openAtLogin, so it shows
   checked when the entry is disabled in Task Manager (StartupApproved byte 3).
   Reflect the enabled state, or say it is disabled elsewhere.
@@ -69,21 +66,12 @@
   not touch: axios (direct), form-data and follow-redirects (via axios),
   fast-uri (via electron-store) and xlsx (direct, no fix upstream). Update
   axios, and replace or contain xlsx (it only writes the queue export).
-- Migration queue: reset a persisted `running` status to idle in the
-  MigrationQueue constructor. The status is loaded at construction
-  (migration.js:94), and a quit or crash mid-run leaves `running` saved; on
-  the next launch autoResume() -> start() returns early (migration.js:341),
-  nothing uploads, and any file left pending stays pending. Restart to
-  Update then refuses forever on that install (pending > 0), until someone
-  pauses and starts the queue. test/update-policy.test.js pins today's
-  behaviour and must change with the fix.
-- Migration queue: activeUploads-- leaks when _updateFile() throws, either
-  before the try in _uploadFile() (marking the file uploading) or inside
-  its catch (retry or permanent-failure update). _updateFile() calls the
-  onFileUpdate/onProgress callbacks, so a throwing callback leaves a slot
-  held: with concurrency 1 the queue stalls, and restartBlockers() sees
-  activeUploads > 0 and refuses the restart for good. Decrement in a
-  finally.
+- Migration queue: a throw from onFileUpdate/onProgress while recording a
+  skip or a success (inside _uploadFile's inner try) is treated as an upload
+  error: an uploaded file is marked failed, kept out of history, and retried
+  if the message looks retryable. Move that bookkeeping out of the upload's
+  try. Also, a throw on the retry update skips the back-off (bounded by
+  maxRetries).
 - Updater: a config.json that cannot be written makes launches look like
   first launches. startUpdates() reads lastLaunchedVersion and then fails
   to record the new one, so if the key was never written every launch is a
@@ -97,12 +85,6 @@
   setup-node take github.token by default; npm ci and npm test run in the
   same job). Split into a read-only build job that uploads the three files
   as an artifact and a write job that only downloads and publishes them.
-- Updater: Restart to Update dialog wording when the update was withdrawn
-  between building the tray menu and the click. A menu already open still
-  shows "Restart to Update (x.y.z)"; the click then gets "no update is ready
-  to install" inside a dialog that says the app "will not restart while
-  files are uploading or waiting". Say that the update was withdrawn
-  instead.
 - Going private needs a new update feed first. Installed apps read app-update.yml
   with provider: github and no token, so a private repo would silently stop all updates
   and break the web app’s /download/ redirect. Before going private, move releases to our 

@@ -5,3 +5,7 @@ dist/
 .env.*
 .DS_Store
 Thumbs.db
+
+# Private to one machine: Claude Code local permissions and IDE settings.
+.claude/settings.local.json
+.idea/
