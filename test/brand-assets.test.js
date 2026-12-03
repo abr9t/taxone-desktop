@@ -193,7 +193,7 @@ for (const variant of ['tray-icon', 'tray-icon-white']) {
     }
 }
 const ring = (f) => decodePng(asset(f)).pixel(16, 3); // top of the ring, 32 px file
-assert.ok(ring('tray-icon@2x.png').r < 60, 'tray-icon: dark ring');
+assert.ok(ring('tray-icon@2x.png').r < 60 && ring('tray-icon@2x.png').a > 200, 'tray-icon: dark ring');
 assert.ok(ring('tray-icon-white@2x.png').r > 200, 'tray-icon-white: white ring');
 ok('tray icons: transparent 16/20/24/32 px, dark ring and white ring variants');
 
@@ -208,12 +208,15 @@ assert.strictEqual(trayIcon.trayIconFile(false), 'tray-icon-white.png');
 ok('tray-icon: reads SystemUsesLightTheme; light taskbar → dark ring, dark → white ring');
 
 (async () => {
-    const reg = (err, stdout) => (cmd, args, opts, cb) => { assert.strictEqual(cmd, 'reg'); assert.ok(opts.windowsHide); cb(err, stdout); };
+    const reg = (err, stdout) => (cmd, args, opts, cb) => { assert.strictEqual(cmd, 'D:\\Win\\System32\\reg.exe'); assert.ok(opts.windowsHide); cb(err, stdout); };
     const theme = { shouldUseDarkColors: true };
-    assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'win32', execFile: reg(null, sample('0x1')), nativeTheme: theme }), true);
-    assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'win32', execFile: reg(null, sample('0x0')), nativeTheme: theme }), false);
-    assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'win32', execFile: reg(new Error('no key'), ''), nativeTheme: { shouldUseDarkColors: false } }), false);
-    assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'win32', execFile: () => { throw new Error('ENOENT'); }, nativeTheme: theme }), false);
+    const env = { SystemRoot: 'D:\\Win' };
+    assert.strictEqual(trayIcon.regExePath({ SystemRoot: 'C:\\WINDOWS' }), 'C:\\WINDOWS\\System32\\reg.exe');
+    assert.strictEqual(trayIcon.regExePath({}), 'C:\\Windows\\System32\\reg.exe');
+    assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'win32', env, execFile: reg(null, sample('0x1')), nativeTheme: theme }), true);
+    assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'win32', env, execFile: reg(null, sample('0x0')), nativeTheme: theme }), false);
+    assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'win32', env, execFile: reg(new Error('no key'), ''), nativeTheme: { shouldUseDarkColors: false } }), false);
+    assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'win32', env, execFile: () => { throw new Error('ENOENT'); }, nativeTheme: theme }), false);
     assert.strictEqual(await trayIcon.isTaskbarLight({ platform: 'darwin', execFile: () => assert.fail('no reg off Windows'), nativeTheme: { shouldUseDarkColors: false } }), true);
     ok('tray-icon: an unreadable registry means a dark taskbar; off Windows it follows nativeTheme');
 

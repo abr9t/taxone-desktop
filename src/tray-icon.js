@@ -12,10 +12,23 @@
  * The icons are made by scripts/generate-icons.mjs; nativeImage picks the
  * @1.25x / @1.5x / @2x file beside each one for the display's scaling.
  */
+const path = require('path');
+
 const PERSONALIZE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize';
 
 const TRAY_ICON_FOR_LIGHT_TASKBAR = 'tray-icon.png';
 const TRAY_ICON_FOR_DARK_TASKBAR = 'tray-icon-white.png';
+
+/**
+ * reg.exe by absolute path: a bare 'reg' would be looked up in the current
+ * directory before PATH, so a planted reg.exe there would run instead.
+ *
+ * @param {object} env - process.env
+ * @returns {string}
+ */
+function regExePath(env) {
+    return path.win32.join(env.SystemRoot || env.windir || 'C:\\Windows', 'System32', 'reg.exe');
+}
 
 /**
  * Reads SystemUsesLightTheme out of `reg query` output.
@@ -45,16 +58,17 @@ function trayIconFile(lightTaskbar) {
  * @param {string} deps.platform - process.platform
  * @param {Function} deps.execFile - child_process.execFile
  * @param {{shouldUseDarkColors: boolean}} deps.nativeTheme
+ * @param {object} [deps.env] - process.env
  * @returns {Promise<boolean>}
  */
-function isTaskbarLight({ platform, execFile, nativeTheme }) {
+function isTaskbarLight({ platform, execFile, nativeTheme, env = process.env }) {
     if (platform !== 'win32') {
         return Promise.resolve(!nativeTheme.shouldUseDarkColors);
     }
 
     return new Promise((resolve) => {
         try {
-            execFile('reg', ['query', PERSONALIZE_KEY, '/v', 'SystemUsesLightTheme'],
+            execFile(regExePath(env), ['query', PERSONALIZE_KEY, '/v', 'SystemUsesLightTheme'],
                 { windowsHide: true, timeout: 5000 },
                 (err, stdout) => {
                     resolve(err ? false : parseSystemUsesLightTheme(String(stdout)) === true);
@@ -70,6 +84,7 @@ module.exports = {
     TRAY_ICON_FOR_LIGHT_TASKBAR,
     TRAY_ICON_FOR_DARK_TASKBAR,
     parseSystemUsesLightTheme,
+    regExePath,
     trayIconFile,
     isTaskbarLight,
 };
