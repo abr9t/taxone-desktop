@@ -61,7 +61,8 @@ const electron = {
         isDestroyed() { return false; }
         static getFocusedWindow() { return null; }
     },
-    Tray: class { constructor() { seen.order.push('tray'); } setToolTip() {} on() {} popUpContextMenu() {} },
+    Tray: class { constructor() { seen.order.push('tray'); } setToolTip() {} setImage() {} on() {} popUpContextMenu() {} },
+    nativeTheme: { shouldUseDarkColors: false, on() {} },
     Menu: { buildFromTemplate: t => { seen.menu = t; return t; } },
     ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } },
     nativeImage: { createFromPath: () => ({}), createEmpty: () => ({}) },

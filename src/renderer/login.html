@@ -20,10 +20,6 @@
         }
         .logo {
             width: 56px; height: 56px;
-            background: #e8a020;
-            border-radius: 14px;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 28px; font-weight: 700; color: #1e293b;
             margin-bottom: 12px;
         }
         h1 { font-size: 20px; font-weight: 600; margin-bottom: 4px; }
@@ -184,7 +180,17 @@
     </style>
 </head>
 <body>
-    <div class="logo">Q</div>
+    <!-- The Quework mark, white ring (assets/brand/quework-mark-white.svg). -->
+    <svg class="logo" viewBox="0 0 100 100" role="img" aria-label="Quework">
+        <defs>
+            <mask id="qw-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+                <rect width="100" height="100" fill="white"/>
+                <path d="M62 62 L84 84" stroke="black" stroke-width="21" stroke-linecap="round"/>
+            </mask>
+        </defs>
+        <circle cx="48" cy="48" r="30" fill="none" stroke="#ffffff" stroke-width="13" mask="url(#qw-gap)"/>
+        <path d="M62 62 L84 84" fill="none" stroke="#e8a020" stroke-width="12" stroke-linecap="round"/>
+    </svg>
     <h1>Quework Desktop</h1>
     <p class="subtitle">Connect to your Quework account</p>
 

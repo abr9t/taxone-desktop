@@ -21,9 +21,16 @@ protocols:
       - quework-desktop
       - taxone-desktop
 
+# Icons come from scripts/generate-icons.mjs (the Quework mark, Batch LOGO2);
+# never edit them by hand.
 win:
   target: nsis
   icon: assets/icon.ico
+
+# No mac build is made today (every npm script passes --win); the icon is
+# wired so one would carry the Quework mark.
+mac:
+  icon: assets/icon.icns
 
 nsis:
   # IDENTIFIER, not branding. The web app links straight at this exact
