@@ -23,7 +23,7 @@ CommonJS throughout (no ESM — `electron-store` v8 requirement).
 | form-data | (transitive) | Multipart uploads via axios |
 | electron-builder | ^25.0.0 | Build & packaging (dev) |
 | cross-env | ^7.0.3 | Unused since `npm run dev` moved to `scripts/dev.js`; removal tracked in `BACKLOG.md` |
-| png2icons | ^2.0.1 | Icon conversion (dev) |
+| png2icons | ^2.0.1 | Writes `assets/icon.icns` in `scripts/generate-icons.mjs` (dev); see [App and tray icons](#app-and-tray-icons) |
 
 Node.js built-in `crypto.randomUUID()` for IDs (no `uuid` package — ESM incompatibility).
 
@@ -872,10 +872,20 @@ Single-click on tray icon opens File Upload window. Right-click opens context me
 - `artifactName: TaxOne-Desktop-Setup.${ext}` — an identifier, coupled to `routes/web.php:540` in `abr9t/taxone`; see [The installer filename](#the-installer-filename)
 - `productName: Quework Desktop` — drives the executable name (`Quework Desktop.exe`), but **not** `userData`; see [The userData pin](#the-userdata-pin). **The install directory is not renamed on upgrade.** Installing v1.2.0 over v1.1.5 reuses the existing directory: the exe lands at `%LOCALAPPDATA%\Programs\TaxOne Desktop\Quework Desktop.exe`, the old directory name is kept, and no `TaxOne Desktop.exe` remains in it (observed on a live upgrade). A fresh install is expected to use `%LOCALAPPDATA%\Programs\Quework Desktop` (electron-builder's default for `productName`; not verified). **The directory name is therefore not a reliable indicator of version** — check the exe name or its version resource instead.
 - Custom protocols `quework-desktop://` and `taxone-desktop://`: registered on Windows by `main.js` at launch (the NSIS installer ignores `electron-builder.yml`'s `protocols`, which only the macOS/Linux targets read); see [Deep-link schemes](#deep-link-schemes)
-- Icon: `assets/icon.ico` (installer + NSIS), `assets/icon.png` (app window)
+- Icon: `assets/icon.ico` (exe, shortcuts, installer + NSIS), `assets/icon.png` (app window), `assets/icon.icns` (mac, not built); see [App and tray icons](#app-and-tray-icons)
 - Files included: `src/**/*`, `assets/**/*`, `node_modules/**/*`, `package.json`
 - Output: `dist/`
 - NSIS: non-oneClick (shows install wizard), no directory change allowed
+
+### App and tray icons
+
+Every icon is the Quework mark (Batch LOGO2), made by `node scripts/generate-icons.mjs` from the two masters in `assets/brand/` (`quework-mark.svg`, dark ring; `quework-mark-white.svg`, white ring). The masters are byte-for-byte copies of `abr9t/taxone` `resources/brand/` (Batch LOGO1), the brand's source of truth: change a master there, copy it here, and run the script. Never edit an icon file by hand. `test/brand-assets.test.js` pins the masters' hashes and checks the outputs.
+
+- **App icon** (`icon.png` 1024, `icon.ico` 16/20/24/32/40/48/64/128/256, `icon.icns`): the mark on an opaque white square with 12% padding, the same as the web app's square icons; `icon.png` is byte-identical to the web repo's `resources/brand/icons/icon-1024.png`.
+- **Tray** (`tray-icon[-white][@1.25x|@1.5x|@2x].png`, 16 px base): the mark alone, transparent, 4% padding. `src/tray-icon.js` picks the dark ring for a light taskbar and the white ring for a dark one. Windows' taskbar follows `SystemUsesLightTheme` (HKCU `…\Themes\Personalize`), which `nativeTheme` does not report in Electron 33 (Windows 11 defaults to a dark taskbar with light apps), so it is read with `reg query`; unreadable means dark. The tray starts white, then re-checks at launch and on `nativeTheme` `updated`. If Windows does not fire that event for a taskbar-only change, the icon catches up at the next launch.
+- **Sign-in window**: the white-ring mark, inline SVG in `login.html` (dark background).
+
+The script needs no new dependency: `png2icons` (already a devDependency) writes the `.icns`, and resvg, png-to-ico and pngjs are installed into a temp directory per run. A new icon reaches users only with the next release build.
 
 ### GitHub Actions Release
 
@@ -1117,12 +1127,15 @@ taxone-desktop/
 │   └── workflows/
 │       └── release.yml           # GitHub Actions: tag → draft release; Run workflow → 7-day release-candidate artifact
 ├── assets/
-│   ├── icon.ico                  # Windows installer icon (NSIS)
-│   ├── icon.png                  # App window icon (256x256)
-│   ├── icon.svg                  # App icon source
-│   └── tray-icon.png             # System tray icon
+│   ├── brand/                    # Master marks, copied from abr9t/taxone resources/brand/ (never edited here)
+│   ├── icon.ico                  # Windows exe, shortcuts, installer and uninstaller (16–256 px)
+│   ├── icon.icns                 # macOS icon (wired; no mac build is made)
+│   ├── icon.png                  # App window icon (1024x1024)
+│   ├── tray-icon*.png            # Tray, dark ring (light taskbar), 1x/1.25x/1.5x/2x
+│   └── tray-icon-white*.png      # Tray, white ring (dark taskbar), 1x/1.25x/1.5x/2x
 ├── src/
 │   ├── main.js                   # App entry — inherited-TLS-override guard, userData pin, lifecycle, tray, windows, IPC handlers, queue init, protocol handler
+│   ├── tray-icon.js              # Which tray icon: the taskbar's light/dark mode (registry on Windows)
 │   ├── protocol.js               # The deep-link schemes (quework-desktop, taxone-desktop) and the command-line match
 │   ├── auth.js                   # Token storage (keytar + electron-store fallback), server URL allowlist, legacy-host migration, persisted-host check, userData tripwire
 │   ├── startup.js                # resolveStartup — login-or-resume decision, stored host checked before the first request
@@ -1143,10 +1156,12 @@ taxone-desktop/
 │       ├── confirm-upload.html   # Per-file upload: rename, client search, folder browser, cancel
 │       └── migration.html        # File upload tool: import/queue/history tabs, auth guards, Excel export, drop overlay
 ├── scripts/
-│   └── dev.js                    # `npm run dev` launcher — adds Herd's CA via NODE_EXTRA_CA_CERTS; never packaged
+│   ├── dev.js                    # `npm run dev` launcher — adds Herd's CA via NODE_EXTRA_CA_CERTS; never packaged
+│   └── generate-icons.mjs        # Regenerates every icon in assets/ from assets/brand/; never packaged
 ├── test/
 │   ├── run-all.js                # Runs every *.test.js, one process each (the suites stub Module._load)
 │   ├── auto-launch.test.js       # Run-key reconciliation, including the Task-Manager-disabled case
+│   ├── brand-assets.test.js      # Icons: masters pinned, sizes, opaque app icon, gap visible at 32 px, tray choice, wiring
 │   ├── dev-launcher.test.js      # Dev CA resolution; scripts/ stays outside the packaged files
 │   ├── enforce-persisted-host.test.js # Stored host checked on read; both token stores cleared; resolveStartup
 │   ├── migrate-legacy-host.test.js   # taxone.cpa -> caputa.quework.app, guard, idempotence

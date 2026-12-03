@@ -1261,3 +1261,22 @@ Expected: two PASS lines naming the same `Quework Desktop.exe`.
       Browser"): the browser page hands back to the app and it signs in. Before
       the web switch the page uses `taxone-desktop://`; after it,
       `quework-desktop://`. Both must work on v1.3.0.
+
+## 8. v1.4.0: the new Quework icon
+
+v1.4.0 replaces the old "T" icons with the Quework mark (Batch LOGO2). Run
+this on a machine upgraded from v1.3.1.
+
+- [ ] **Installer and uninstaller** show the new mark (ring with an amber
+      tail) in the wizard header and in Settings → Apps.
+- [ ] **Desktop and Start Menu shortcuts, taskbar, Alt+Tab** show the new
+      mark. If a shortcut still shows the old icon, that is Windows' icon
+      cache: sign out and back in (or restart Explorer) before failing it.
+- [ ] **Tray, dark taskbar** (Settings → Personalization → Colors → "Choose
+      your default Windows mode": Dark): a white ring with an amber tail,
+      the gap around the tail visible.
+- [ ] **Tray, light taskbar** (the same setting: Light): a dark ring. If
+      it does not switch within a few seconds, quit and relaunch the app:
+      it must show the dark ring after the relaunch.
+- [ ] **Sign-in window** (Settings → Sign out): the white mark above
+      "Quework Desktop", no amber "Q" tile.

@@ -7,8 +7,9 @@
 const inheritedTlsOverride = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, dialog, shell, Notification } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, nativeTheme, dialog, shell, Notification } = require('electron');
 const path = require('path');
+const { execFile } = require('child_process');
 
 // ─── userData pin ─────────────────────────────────────────────────
 //
@@ -41,6 +42,7 @@ const { resolveStartup } = require('./startup');
 const { createUpdateController } = require('./updater');
 const { isFirstLaunchOfVersion } = require('./update-policy');
 const { PROTOCOL_SCHEMES, findProtocolUrl, isProtocolUrl } = require('./protocol');
+const { trayIconFile, isTaskbarLight } = require('./tray-icon');
 const Store = require('electron-store');
 const appStore = new Store();
 
@@ -332,16 +334,31 @@ app.on('before-quit', () => {
 
 // ─── Tray ─────────────────────────────────────────────────────────
 
-function createTray() {
-    const iconPath = path.join(__dirname, '..', 'assets', 'tray-icon.png');
-    let trayIcon;
+function loadTrayIcon(lightTaskbar) {
     try {
-        trayIcon = nativeImage.createFromPath(iconPath);
+        return nativeImage.createFromPath(path.join(__dirname, '..', 'assets', trayIconFile(lightTaskbar)));
     } catch {
-        trayIcon = nativeImage.createEmpty();
+        return nativeImage.createEmpty();
     }
+}
 
-    tray = new Tray(trayIcon);
+// Starts with the white ring (a dark taskbar, the Windows default), then
+// switches if the taskbar turns out to be light, and again whenever the
+// system theme changes. Only the newest check may set the image.
+let trayIconCheck = 0;
+function refreshTrayIcon() {
+    const check = ++trayIconCheck;
+    isTaskbarLight({ platform: process.platform, execFile, nativeTheme })
+        .then((light) => {
+            if (tray && check === trayIconCheck) tray.setImage(loadTrayIcon(light));
+        })
+        .catch(() => {});
+}
+
+function createTray() {
+    tray = new Tray(loadTrayIcon(false));
+    refreshTrayIcon();
+    nativeTheme.on('updated', refreshTrayIcon);
     tray.setToolTip('Quework Desktop');
     updateTrayMenu('disconnected');
     tray.on('click', () => showMigrationTool());
