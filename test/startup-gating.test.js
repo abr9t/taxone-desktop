@@ -595,6 +595,13 @@ async function main() {
         await handlers['settings:save']({}, { watchPath: 'C:/fake/QueworkWatch', moveAfterUpload: true });
         assert.strictEqual(seen.watchOpts.includeExisting, false, 'only the first watch of a run looks at old files');
         ok('a Settings > Save restart never offers old files again');
+
+        // Sign out, then in again: files that landed meanwhile are looked for.
+        await handlers['auth:sign-out']();
+        await handlers['auth:login']({}, { serverUrl: NEW, token: 'tok-2' });
+        assert.strictEqual(seen.watchOpts.includeExisting, true, 'the first watch after a sign-in looks again');
+        assert.strictEqual(typeof seen.watchOpts.offerExisting, 'function', 'against the snapshot');
+        ok('after sign out and in, the first watch compares the folder with the snapshot again');
     }
     {
         // Uploaded but not moved on (closed with X, or "Uploaded!" still showing).
@@ -622,6 +629,20 @@ async function main() {
         cw.close();
         assert.deepStrictEqual(await handlers['queue:state'](), { total: 1, current: scan }, 'the new page, not marked uploaded');
         ok('an uploaded file stops counting as waiting; the same path arriving again is offered; closing drops it');
+
+        // Closed while the upload still ran: the finished entry is dropped too.
+        let finish;
+        uploader.uploadFile = (fp, clientId, folderPath, filename) => new Promise(r => { finish = () => r({ filename }); });
+        // The second Scan.pdf is now alone: Review opens a window for it.
+        seen.menu.find(i => i.label === '1 file waiting to be filed: Review…').click();
+        const cw2 = seen.windows.filter(w => w.file === 'confirm-upload.html').at(-1);
+        assert.notStrictEqual(cw2, cw, 'a new confirm window');
+        const pending = handlers['upload:file']({}, { filePath: scan.filePath, clientId: 1, folderPath: '', filename: 'Scan.pdf' });
+        cw2.close();
+        finish();
+        await pending;
+        assert.deepStrictEqual(await handlers['queue:state'](), { total: 0, current: null }, 'nothing left at the head');
+        ok('a confirm window closed during an upload leaves nothing behind');
     }
     {
         await launch({ serverUrl: NEW, token: 'tok' });

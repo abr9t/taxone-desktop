@@ -92,6 +92,10 @@ async function scenario(includeExisting, offerExisting = () => true) {
         assert.strictEqual(arrivedWhileClosed('C:/w/new.pdf', { birthtimeMs: 12_000, mtimeMs: 12_000 }, snap), true, 'arrived after seen');
         assert.strictEqual(arrivedWhileClosed('C:/w/old.pdf', { birthtimeMs: 5_000, mtimeMs: 5_000 }, snap), false, 'skipped or old: before seen');
         assert.strictEqual(arrivedWhileClosed('C:/w/copy.pdf', { birthtimeMs: 12_000, mtimeMs: 1_000 }, snap), true, 'a copy: new creation time, old modified time');
+        assert.strictEqual(arrivedWhileClosed('C:/w/moved.pdf', { birthtimeMs: 1_000, mtimeMs: 1_000, ctimeMs: 12_000 }, snap), true,
+            'a move keeps both times but changes ctime');
+        assert.strictEqual(arrivedWhileClosed('C:/w/old.pdf', { birthtimeMs: 1_000, mtimeMs: 1_000, ctimeMs: 2_000 }, snap), false,
+            'nothing after seen: not offered');
         assert.strictEqual(arrivedWhileClosed('C:/w/left.pdf', { birthtimeMs: 1_000, mtimeMs: 1_000 }, snap), true, 'still waiting at quit');
         assert.strictEqual(arrivedWhileClosed('C:/w/new.pdf', { birthtimeMs: 12_000, mtimeMs: 12_000 }, { seenAt: null, leftWaiting: [] }), false,
             'a folder never watched before offers nothing');

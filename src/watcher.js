@@ -97,8 +97,14 @@ function arrivedWhileClosed(filePath, stats, { seenAt, leftWaiting }) {
     if (leftWaiting.includes(filePath)) return true;
     if (seenAt === null || !stats) return false;
     // A copy keeps the original's modified time on Windows but gets a new
-    // creation time, so take the later of the two.
-    const arrived = Math.max(Number(stats.birthtimeMs) || 0, Number(stats.mtimeMs) || 0);
+    // creation time; a move keeps both but changes the change time (ctime).
+    // So take the latest of the three. An attribute change also moves ctime
+    // and can offer a skipped file again: that re-offers, it never loses one.
+    const arrived = Math.max(
+        Number(stats.birthtimeMs) || 0,
+        Number(stats.mtimeMs) || 0,
+        Number(stats.ctimeMs) || 0,
+    );
     return arrived > seenAt;
 }
 

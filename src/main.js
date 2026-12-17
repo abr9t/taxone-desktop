@@ -492,6 +492,9 @@ function refreshTraySoon() {
 
 async function signOut() {
     watcher.stop();
+    // Files may land while signed out, and "seen" does not move then: the
+    // first watch after the next sign-in compares the folder with it again.
+    existingOffered = false;
     await auth.clearToken();
     updateTrayMenu('disconnected');
 
@@ -1102,6 +1105,8 @@ ipcMain.handle('upload:file', async (_, { filePath, clientId, folderPath, filena
         }
         const entry = pendingFiles.find(f => f.filePath === filePath && !f.uploaded);
         if (entry) entry.uploaded = true;
+        // The window was closed while this upload ran: nothing will move on from it.
+        if (!confirmWindow) dropUploadedEntries();
 
         // Display only (the flyout's Recent uploads): never sent anywhere.
         recentDirect.unshift({
