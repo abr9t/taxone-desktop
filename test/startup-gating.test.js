@@ -35,7 +35,7 @@ function freshSeen() {
     return {
         windows: [], queues: 0, autoResumes: 0, watchStarts: 0, intervals: [], notifications: [], updateChecks: 0,
         menu: null, dialogs: [], installs: [], onFile: null, protocols: [], errorBoxes: [],
-        order: [],
+        order: [], quits: 0, tray: null, loginItemWrites: [], watchOpts: null,
     };
 }
 
@@ -49,19 +49,34 @@ const electron = {
         getPath: n => (n === 'appData' ? 'C:/fake/AppData/Roaming' : 'C:/fake/AppData/Roaming/TaxOne Desktop'),
         setPath() {}, setAsDefaultProtocolClient: (...args) => { seen.protocols.push(args); return true; },
         requestSingleInstanceLock: () => true,
-        quit() {}, on: (ev, fn) => { appListeners[ev] = fn; }, setName() {}, setAppUserModelId() {},
+        quit() { seen.quits++; }, on: (ev, fn) => { appListeners[ev] = fn; }, setName() {}, setAppUserModelId() {},
         whenReady: () => new Promise(r => { readyResolve = r; }),
-        setLoginItemSettings() {}, getLoginItemSettings: () => ({ openAtLogin: false, launchItems: [] }),
+        setLoginItemSettings(o) { seen.loginItemWrites.push(o); },
+        getLoginItemSettings: () => ({ openAtLogin: true, launchItems: [{ name: 'com.taxone.desktop', enabled: false }] }),
         getVersion: () => '1.2.0',
     },
     BrowserWindow: class {
-        constructor(opts) { this.opts = opts; this.webContents = { on() {}, send() {} }; seen.windows.push(this); }
+        constructor(opts) {
+            this.opts = opts; this.visible = false; this.sent = [];
+            this.webContents = { on() {}, send: (ch, p) => this.sent.push([ch, p]), setWindowOpenHandler() {} };
+            seen.windows.push(this);
+        }
         loadFile(f) { this.file = path.basename(f); }
         on() {} setMenuBarVisibility() {} focus() {} close() {}
+        setBounds(b) { this.bounds = b; } show() { this.visible = true; } hide() { this.visible = false; }
+        isVisible() { return this.visible; }
         isDestroyed() { return false; }
         static getFocusedWindow() { return null; }
     },
-    Tray: class { constructor() { seen.order.push('tray'); } setToolTip() {} setImage() {} on() {} popUpContextMenu() {} },
+    Tray: class {
+        constructor() { seen.order.push('tray'); seen.tray = this; this.events = {}; }
+        setToolTip(t) { this.tooltip = t; } setImage() {} on(ev, fn) { this.events[ev] = fn; } popUpContextMenu() {}
+        getBounds() { return { x: 1700, y: 1040, width: 24, height: 24 }; }
+    },
+    screen: {
+        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+        getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1032 } }),
+    },
     nativeTheme: { shouldUseDarkColors: false, on() {} },
     Menu: { buildFromTemplate: t => { seen.menu = t; return t; } },
     ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on: (ch, fn) => { handlers[`on:${ch}`] = fn; } },
@@ -78,11 +93,12 @@ const electron = {
 const watcherStub = {
     migrateLegacyWatchPath: () => false,
     getWatchPath: () => 'C:/fake/QueworkWatch',
-    start: cb => { seen.watchStarts++; seen.onFile = cb; },
-    stop() {}, getMoveAfterUpload: () => false,
+    start: (cb, opts) => { seen.watchStarts++; seen.onFile = cb; seen.watchOpts = opts || null; },
+    stop() {}, getMoveAfterUpload: () => moveAfterUpload,
     setWatchPath() {}, setMoveAfterUpload() {}, moveToUploaded() {}, moveToCancelled() {},
 };
 let queueStats = {};
+let moveAfterUpload = false;
 class FakeMigrationQueue {
     constructor() { seen.queues++; this.files = []; this.activeUploads = 0; }
     autoResume() { seen.autoResumes++; }
@@ -101,6 +117,7 @@ function freshAutoUpdater() {
     return u;
 }
 
+const realAutoLaunch = require('../src/auto-launch');
 const rec = recordingAxios();
 const stubs = installStubs({
     keytar: true,
@@ -109,7 +126,8 @@ const stubs = installStubs({
     modules: {
         './watcher': watcherStub,
         './migration': { MigrationQueue: FakeMigrationQueue, MAX_FILE_SIZE: 100 * 1024 * 1024 },
-        './auto-launch': { reconcileAutoLaunch() {}, AUTO_LAUNCH_ENTRY_NAME: 'com.taxone.desktop' },
+        // The real state helpers (pure); only the registry write is stubbed.
+        './auto-launch': { ...realAutoLaunch, reconcileAutoLaunch() {} },
         'electron-updater': {
             get autoUpdater() {
                 seen.order.push('updaterLoaded');
@@ -167,7 +185,7 @@ function assertUpdatesStarted(when) {
     assert.strictEqual(seen.updateChecks, 0, `${when}: no check at launch`);
 }
 
-async function launch({ serverUrl, token }) {
+async function launch({ serverUrl, token, move = false }) {
     for (const key of Object.keys(require.cache)) {
         if (key.startsWith(SRC)) delete require.cache[key];
     }
@@ -178,6 +196,7 @@ async function launch({ serverUrl, token }) {
     seen = freshSeen();
     autoUpdater = freshAutoUpdater();
     queueStats = {};
+    moveAfterUpload = move;
     rec.control.gate = null;
     handlers = {};
     appListeners = {};
@@ -479,6 +498,121 @@ async function main() {
         assert.doesNotMatch(`${d.message} ${d.detail}`, /uploading or waiting/, 'not the work-in-flight wording');
         ok('Restart to Update on a withdrawn update says it was withdrawn, not that files are uploading');
     }
+
+    // ─── The tray flyout (Batch DT3) ───────────────────────────────
+    {
+        await launch({ serverUrl: NEW, token: 'tok' });
+        const labels = () => seen.menu.filter(i => i.label).map(i => i.label);
+        assert.ok(labels().includes('Open Quework Desktop'), 'the right-click menu opens the flyout too');
+        assert.strictEqual(seen.windows.filter(w => w.file === 'flyout.html').length, 0, 'not made until clicked');
+
+        // Before the flyout exists, nothing can call its IPC.
+        const stranger = { id: 'some other window' };
+        assert.strictEqual(await handlers['flyout:get-state']({ sender: stranger }), null);
+        assert.deepStrictEqual(await handlers['flyout:action']({ sender: stranger }, 'quit'), { ok: false });
+
+        seen.tray.events.click();
+        const fw = seen.windows.find(w => w.file === 'flyout.html');
+        assert.ok(fw && fw.visible, 'a left-click opens the flyout');
+        assert.strictEqual(fw.opts.webPreferences.sandbox, true);
+        assert.strictEqual(path.basename(fw.opts.webPreferences.preload), 'preload-flyout.js');
+        const pushed = fw.sent.find(([ch]) => ch === 'flyout:state');
+        assert.ok(pushed && pushed[1].version === '1.2.0' && pushed[1].serverHost === 'caputa.quework.app', 'it gets the state on open');
+        assert.strictEqual(pushed[1].openCount, 1);
+
+        const own = { sender: fw.webContents };
+        const state = await handlers['flyout:get-state'](own);
+        assert.strictEqual(state.status.kind, 'ok');
+        assert.deepStrictEqual(state.autoLaunch, { on: false, disabledElsewhere: true }, 'Task Manager state reaches the flyout');
+        assert.strictEqual(await handlers['flyout:get-state']({ sender: stranger }), null, 'another window still gets nothing');
+        assert.deepStrictEqual(await handlers['flyout:action']({ sender: stranger }, 'settings'), { ok: false });
+        assert.strictEqual(seen.windows.some(w => w.file === 'settings.html'), false, 'and nothing ran');
+
+        // Only listed actions, by name; nothing else.
+        for (const bad of ['open-flyout', 'constructor', '__proto__', 'toString', 42, null, 'eval']) {
+            assert.deepStrictEqual(await handlers['flyout:action'](own, bad), { ok: false }, String(bad));
+        }
+        assert.deepStrictEqual(await handlers['flyout:action'](own, 'settings'), { ok: true });
+        assert.ok(seen.windows.some(w => w.file === 'settings.html'), 'a listed action runs');
+        assert.strictEqual(fw.visible, false, 'and the flyout gets out of the way');
+
+        // Start with Windows from the flyout: ticking it turns a
+        // Task-Manager-disabled entry back on.
+        seen.tray.events.click();
+        await handlers['flyout:action'](own, 'toggle-auto-launch');
+        assert.deepStrictEqual(seen.loginItemWrites.pop(), { openAtLogin: true, path: process.execPath, enabled: true });
+        assert.strictEqual(fw.visible, true, 'a toggle keeps the flyout open');
+
+        // Height reports from another window are ignored.
+        handlers['on:flyout:height']({ sender: stranger }, 900);
+        const before = fw.bounds.height;
+        handlers['on:flyout:height']({ sender: fw.webContents }, 300);
+        assert.notStrictEqual(fw.bounds.height, before);
+        handlers['on:flyout:height']({ sender: stranger }, 900);
+        assert.strictEqual(fw.bounds.height, 300, 'a stranger cannot resize it');
+        ok('flyout: opens on left-click with state; IPC only from its own page; only listed actions run');
+    }
+
+    // ─── Quit with files waiting, and files from while closed ──────
+    {
+        await launch({ serverUrl: NEW, token: 'tok', move: true });
+        assert.strictEqual(seen.watchOpts.includeExisting, true, 'with Move to Uploaded on, files already there are offered');
+
+        // Existing files wait quietly: no confirm window per file, and a
+        // second scan (Settings > Save) does not add them twice.
+        const info = { fileName: 'a.pdf', filePath: 'C:/fake/QueworkWatch/a.pdf' };
+        seen.onFile(info, { existing: true });
+        seen.onFile(info, { existing: true });
+        assert.strictEqual(seen.windows.filter(w => w.file === 'confirm-upload.html').length, 0);
+        seen.watchOpts.onReady(1);
+        assert.ok(seen.notifications.some(n => /1 file is waiting in your watch folder/.test(n.body)), 'one notification says how many');
+        assert.ok(seen.menu.some(i => i.label === '1 file waiting to be filed: Review…'), 'and the tray has it once');
+        assert.match(seen.tray.tooltip, /Needs your attention/);
+
+        // Quit asks; Cancel keeps it running.
+        seen.menu.find(i => i.label === 'Quit Quework Desktop').click();
+        await tick();
+        const d = seen.dialogs.pop();
+        assert.match(d.message, /1 file has not been uploaded yet/);
+        assert.match(d.detail, /offers them again the next time it starts/);
+        assert.strictEqual(seen.quits, 0, 'Cancel (the default) does not quit');
+
+        // Review opens the confirm window for it.
+        seen.menu.find(i => i.label === '1 file waiting to be filed: Review…').click();
+        assert.strictEqual(seen.windows.filter(w => w.file === 'confirm-upload.html').length, 1);
+
+        // A new file (not existing) opens the confirm window as before.
+        await handlers['queue:next']();
+        ok('files from while closed wait quietly with one notification; Quit asks while files wait');
+    }
+    {
+        await launch({ serverUrl: NEW, token: 'tok' });
+        assert.strictEqual(seen.watchOpts.includeExisting, false, 'Move to Uploaded off: only new files, as before');
+        seen.menu.find(i => i.label === 'Quit Quework Desktop').click();
+        await tick();
+        assert.strictEqual(seen.quits, 1, 'nothing waiting: quits without asking');
+        assert.deepStrictEqual(seen.dialogs, []);
+
+        seen.onFile({ fileName: 'b.pdf', filePath: 'C:/fake/QueworkWatch/b.pdf' });
+        assert.strictEqual(seen.windows.filter(w => w.file === 'confirm-upload.html').length, 1, 'a new file opens the confirm window');
+        seen.menu.find(i => i.label === 'Quit Quework Desktop').click();
+        await tick();
+        assert.match(seen.dialogs.pop().detail, /will not ask about them again/, 'says the truth when they will not be offered again');
+        ok('with Move to Uploaded off: new files only, and Quit says the file will not be offered again');
+    }
+
+    // ─── Start with Windows in Settings (Batch DT3) ────────────────
+    {
+        await launch({ serverUrl: NEW, token: 'tok' });
+        assert.deepStrictEqual(await handlers['settings:get-auto-launch'](), { on: false, disabledElsewhere: true },
+            'a Run value switched off in Task Manager reads as off, not as openAtLogin');
+        await handlers['settings:set-auto-launch']({}, true);
+        assert.deepStrictEqual(seen.loginItemWrites.pop(), { openAtLogin: true, path: process.execPath, enabled: true });
+        await handlers['settings:set-auto-launch']({}, 'yes');
+        assert.strictEqual(seen.loginItemWrites.pop().openAtLogin, false, 'only a real true turns it on');
+        ok('Settings: Start with Windows reads the Task Manager state and ticking turns it back on');
+    }
+
 }
 
 main().then(() => {

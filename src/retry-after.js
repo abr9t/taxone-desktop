@@ -25,6 +25,9 @@ function retryAfterMs(header, now) {
     if (/^\d+$/.test(value)) {
         ms = parseInt(value, 10) * 1000;
     } else {
+        // An HTTP date always has letters (the day and month names). Without
+        // this, Date.parse would read "-5" or "1.5" as years.
+        if (!/[a-z]/i.test(value)) return DEFAULT_WAIT_MS;
         const at = Date.parse(value);
         if (Number.isNaN(at)) return DEFAULT_WAIT_MS;
         ms = at - now;

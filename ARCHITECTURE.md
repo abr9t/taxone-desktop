@@ -171,19 +171,19 @@ tracked in `BACKLOG.md`.
 ┌──────────────────┴───────────────────────────────────────┐
 │               Renderer Processes (display-only)          │
 │  login.html  settings.html  confirm-upload.html          │
-│  migration.html                                          │
+│  migration.html  flyout.html                             │
 └──────────────────────────────────────────────────────────┘
 ```
 
 - **Single-instance lock** — `app.requestSingleInstanceLock()`, second instance either handles a `quework-desktop://` (or legacy `taxone-desktop://`) URL or opens File Upload window
-- **System tray app** — no dock icon on macOS (`app.dock.hide()`), single-click tray opens File Upload window
+- **System tray app** — no dock icon on macOS (`app.dock.hide()`). Left-click the tray icon opens the [tray flyout](#tray-flyout-and-menu), double-click opens File Upload, right-click opens the plain menu
 - **Main process owns all state** — queues, watchers, uploads
 - **Renderer processes are display-only** — communicate via IPC only
 - **`nodeIntegration: false`, `contextIsolation: true`** — separate preloads per window type
 - **App user model ID** — `com.taxone.desktop` (`app.setAppUserModelId`)
 - **First-launch auto-start** — on first run, `app.setLoginItemSettings({ openAtLogin: true, path: process.execPath })` and `hasLaunched` flag set in `appStore`. On every packaged launch, `reconcileAutoLaunch()` (`src/auto-launch.js`) re-registers the existing Run-key entry against the running executable, unconditionally — see [Autostart reconciliation](#autostart-reconciliation)
 - **App opens File Upload window on start** — `showMigrationTool()` called after successful auth verification
-- **Tray close notification** — first time the File Upload window is closed, a notification says the app is still running in the tray (`hasClosedUploadWindow` flag)
+- **Tray close notification** — first time the File Upload window is closed, a notification says the app is still running in the tray and to click its icon (`hasClosedUploadWindow` flag)
 
 ### Windows
 
@@ -193,9 +193,11 @@ tracked in `BACKLOG.md`.
 | Settings | `settings.html` | `preload.js` | 520x720 (minHeight: 600) | Yes |
 | Confirm Upload | `confirm-upload.html` | `preload.js` | 540x580 | No |
 | File Upload | `migration.html` | `preload-migration.js` | 900x700 (min 700x400, max height 900) | Yes |
+| Tray flyout | `flyout.html` (+ `flyout-view.js`) | `preload-flyout.js` | 392 wide, height from its page | No (frameless, transparent, sandboxed) |
 
 Login, Settings, Confirm Upload expose `window.taxone` namespace.
 File Upload exposes `window.electronAPI.migration` namespace.
+The tray flyout exposes `window.quework` (four calls: `getState`, `onState`, `action`, `reportHeight`).
 
 ---
 
@@ -258,7 +260,8 @@ File Upload exposes `window.electronAPI.migration` namespace.
 **`src/watcher.js`**
 
 - chokidar monitors configurable watch path (default for new installs: `~/QueworkWatch/`; installs upgraded from v1.1.5 keep `~/TaxoneWatch/` — see [Legacy watch folder migration](#legacy-watch-folder-migration))
-- `ignoreInitial: true`, `awaitWriteFinish: { stabilityThreshold: 1500, pollInterval: 200 }`, `depth: 5`
+- `ignoreInitial` is off only when "Move to Uploaded" is on (`start(onFile, { includeExisting, onReady })`): then a file still outside `Uploaded/` and `Cancelled/` was never filed, so files that landed while the app was closed are reported too, marked `existing`, and `onReady(count)` fires after the first scan. main.js queues them without opening a window per file and shows one notification ("N files are waiting in your watch folder") plus the flyout's "waiting to be filed" row. With the setting off, every old file would be offered at each start, so only new files are reported
+- `awaitWriteFinish: { stabilityThreshold: 1500, pollInterval: 200 }`, `depth: 5`
 - Ignores: hidden files (regex), `.tmp`, `.crdownload`, `~` suffix
 - `parseFileInfo()` also skips files in `Uploaded/` and `Cancelled/` subfolders (at any depth, case-insensitive, backslash-safe)
 - Allowed extensions: `.pdf`, `.jpg`, `.jpeg`, `.png`, `.heic`, `.tiff`, `.gif`, `.webp`, `.xlsx`, `.xls`, `.csv`, `.doc`, `.docx`, `.txt`, `.zip`, `.msg`, `.eml`
@@ -267,7 +270,8 @@ File Upload exposes `window.electronAPI.migration` namespace.
 
 ### Confirm Upload Flow
 
-- File queue managed in main process (`pendingFiles[]` array, not persisted)
+- File queue managed in main process (`pendingFiles[]` array, not persisted; a file already in it is not added twice). Quit from the tray asks first while it holds files; the files stay in the folder
+- The success screen's button says **Done** on the last file and **Next File** otherwise
 - One file at a time — confirm window shows current file, "Skip" or "Upload"
 - File rename (editable filename stem, extension preserved), client search (debounced 250ms), navigable folder browser
 - New folder creation (server creates on upload via `folder_path`)
@@ -362,7 +366,8 @@ Three-tab interface: **Import**, **Queue**, **History**.
 **Retry logic:**
 - Up to `maxRetries: 5` with exponential backoff: `2^retries * 1000`ms (2s, 4s, 8s, 16s, 32s)
 - Retryable errors (`_isRetryableError`): `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, 5xx responses, `timeout`/`SSL`/`ECONNRESET`/`socket hang up` in message
-- Non-retryable: 4xx errors, file not found, other client errors
+- Non-retryable: 4xx errors other than 429, file not found, other client errors
+- **429 (the web app's `throttle:desktop` limiter):** the file goes back to `pending` with no retry used, and the whole queue waits for `Retry-After` (`src/retry-after.js`: seconds or an HTTP date; unreadable → 30 s; always 1 s–5 min). `_processNext()` starts nothing before `_resumeAt` and sets one timer for it; `getStats().resumeAt` tells the flyout ("Resuming in 40 s"). The limit is per firm and user, so the next file would get a 429 too. The API client also names a 429 for the confirm window ("Quework is busy right now. Try again in N seconds.")
 
 **File statuses:** `pending` → `uploading` → `completed` | `failed` | `skipped`
 
@@ -450,8 +455,8 @@ Three-tab interface: **Import**, **Queue**, **History**.
 | `settings:get` | invoke | Return `{serverUrl, watchPath, moveAfterUpload, hasToken}` |
 | `settings:save` | invoke | Save watchPath + moveAfterUpload, restart watcher |
 | `settings:show-login` | invoke | Open login window from settings |
-| `settings:get-auto-launch` | invoke | Return `app.getLoginItemSettings().openAtLogin` |
-| `settings:set-auto-launch` | invoke | Set `app.setLoginItemSettings({ openAtLogin, path: process.execPath })` |
+| `settings:get-auto-launch` | invoke | Return `{on, disabledElsewhere}` from `autoLaunchState()` (`src/auto-launch.js`): `on` is whether Windows will really start the app; a Run value switched off in Task Manager is `{on: false, disabledElsewhere: true}` |
+| `settings:set-auto-launch` | invoke | `app.setLoginItemSettings(autoLaunchSettingsFor(enabled === true, process.execPath))`: on also sets `enabled: true` (turns a Task-Manager-disabled entry back on); off removes the value |
 | `settings:browse-folder` | invoke | Native folder picker dialog |
 | `get-server-url` | invoke | Return stored server URL |
 | `auth:get-startup-notice` | invoke | Return why startup opened the sign-in window (e.g. a rejected stored host), or `null`. Cleared by the next successful sign-in |
@@ -463,7 +468,7 @@ Three-tab interface: **Import**, **Queue**, **History**.
 |---------|-----------|---------|
 | `clients:search` | invoke | Search clients via API |
 | `clients:folders` | invoke | Fetch folder tree for a client (`clientId`, optional `parentId`) |
-| `upload:file` | invoke | Upload file, move-to-Uploaded if enabled, send notification |
+| `upload:file` | invoke | Upload file, move-to-Uploaded if enabled, send notification. Optional `clientName` is kept in memory for the flyout's Recent uploads only |
 | `upload:cancel` | invoke | Move file to `Cancelled/` subfolder, dequeue |
 | `queue:next` | invoke | Dequeue current file, show next or close window |
 | `queue:state` | invoke | Return `{total, current}` for pending files |
@@ -497,6 +502,17 @@ Three-tab interface: **Import**, **Queue**, **History**.
 | `migration:export-queue` | invoke | Export files to Excel (.xlsx), show save dialog, open file |
 | `migration:flush-save` | invoke | Force immediate disk write |
 
+### Tray flyout (registered in `main.js`)
+
+Each answers only the flyout's own page (`flyout.isOwnSender(event.sender)`); any other sender gets `null` / `{ok: false}` and nothing runs.
+
+| Channel | Direction | Purpose |
+|---------|-----------|---------|
+| `flyout:get-state` | invoke | Return the tray state (`buildTrayState()` plus `openCount`) |
+| `flyout:action` | invoke | Run one action by name from main.js's `trayActions` list (`close` hides the flyout; `open-flyout` and any unlisted name are refused) |
+| `flyout:height` | send | The page's measured height; clamped and the window re-placed |
+| `flyout:state` | main → flyout | New state on open and whenever the tray refreshes |
+
 ### Push Events (main → renderer)
 
 | Channel | Target | Purpose |
@@ -505,6 +521,7 @@ Three-tab interface: **Import**, **Queue**, **History**.
 | `migration:progress` | migration | Queue stats (total, completed, failed, pending, uploading, skipped, percent, queueStatus) |
 | `migration:file-update` | migration | Single file status change (for in-place row update) |
 | `migration:auth-changed` | migration | `boolean` — auth state changed (sign in/out), updates UI lock state and connection status |
+| `migration:show-failed` | migration | The flyout's "Show" on failed uploads: Queue tab, Failed filter |
 
 ---
 
@@ -839,28 +856,33 @@ Used by `MigrationQueue` class.
 
 ---
 
-## Tray Menu
+## Tray Flyout and Menu
 
-`updateTrayMenu(status)` builds a dynamic context menu based on connection status:
+Since 1.5.0 (Batch DT3). Windows draws a native tray menu itself, so it cannot have colour, buttons or a progress line. The tray therefore has two faces built from one state:
 
-| Item | Condition |
-|------|-----------|
-| Quework Desktop (disabled label) | Always |
-| Version x.y.z (disabled label) | Always — `app.getVersion()`, so staff can read which build they run |
-| File Upload | Always — opens migration window |
-| WATCH FOLDER (section header) | Always |
-| Status label (emoji + text) | Always — disconnected/watching/uploading/error |
-| Watch folder path | When watch path exists |
-| Open Watch Folder | When watch path exists |
-| N file(s) pending | When pending watch files > 0 |
-| Settings... | Always |
-| **Restart to Update (x.y.z)** | An update is downloaded and still offered — installs silently and relaunches, unless something is uploading or waiting (then a dialog says what). If a check withdrew the update after the menu was built, the click says it was withdrawn instead |
-| Check for Updates | Packaged builds — checks now and reports the result in a notification (greyed out as *Checking for Updates...* while a check runs) |
-| **Sign In** | When `status === 'disconnected'` |
-| **Sign Out** | When `status !== 'disconnected'` — clears token, sends auth-changed, shows login |
-| Quit Quework Desktop | Always |
+- **Left-click: the flyout** (`src/flyout.js`, `renderer/flyout.html`). A frameless, transparent, sandboxed window next to the tray icon, like OneDrive's. Made on first open and then hidden, not closed. It hides on blur, on Esc and after any action that opens a window. A click on the tray icon less than 300 ms after a blur is the click that caused it and does not reopen it. Placement (`src/flyout-position.js`) finds the taskbar edge from the display's work area, centres on the icon, clamps to the work area, and falls back to the work area's corner when Windows reports the icon at 0,0. The page measures itself and reports its height.
+- **Right-click: the plain menu** (`nativeMenuTemplate()`), for keyboard and screen-reader users and as the way in if the flyout fails (`toggleFlyout()` falls back to it).
 
-Single-click on tray icon opens File Upload window. Right-click opens context menu.
+`buildTrayState()` (`src/tray-state.js`, pure) takes the connection status, watch path, unconfirmed watched files, confirm-window uploads, queue stats (plus the newest failed file's error), the updater, recent uploads (queue history plus this run's confirm-window uploads) and the Start-with-Windows state. It returns the status (`ok`, `busy`, `attention`, `error`, `signed-out`), the rows below, `attention`, and display values only: the server's host name, counts, file and client names. Never a token.
+
+| Row | When | Actions |
+|-----|------|---------|
+| N files waiting to be filed | Unconfirmed watched files (signed in) | Review (confirm window) |
+| N uploads failed (+ last error) | Queue has failed files | Retry (all failed), Show (File Upload, Failed filter) |
+| Upload queue paused: N files left | Paused with pending files (autoResume ignores a saved pause) | Resume |
+| N files not uploading | Pending files on an idle queue | Start |
+| Uploading X of Y | Queue running | Show |
+| Uploading X of Y, "Quework asked us to slow down. Resuming in N s." | A 429 wait | — |
+
+Waiting, failed, paused and not-uploading rows set `attention`: the status reads "Needs your attention" and the tray icon switches to its `-alert` twin with an amber dot (`trayIconFile(light, alert)`). The tooltip is the status plus the first row.
+
+The flyout also shows the watch folder (Open folder), "Version x.y.z is ready" with Restart to update, Upload files (Sign in when signed out), the last five uploads, the running version with Check for updates, and a ⋯ menu: Settings…, Check for updates, Start with Windows (tick), Open debug log, Sign out / Sign in, Quit Quework Desktop.
+
+The right-click menu keeps the labels staff and tests rely on: "Quework Desktop", "Version x.y.z", Open Quework Desktop, Upload files…, Open watch folder, one item per row, Settings…, **Restart to Update (x.y.z)** (refused with a dialog while something is uploading or waiting, or says it was withdrawn), **Check for Updates** (greyed as *Checking for Updates...*), Sign In / Sign Out, Quit Quework Desktop.
+
+Every click from either face goes through one `trayActions` list in main.js. **Quit** asks first while files wait in the confirm window ("They stay in your watch folder", and whether they will be offered again).
+
+`refreshTray()` rebuilds the menu, tooltip, icon and open flyout; `updateTrayMenu(status)` sets the status and calls it. Queue progress calls it at most every 250 ms. It never throws.
 
 ---
 
@@ -1094,6 +1116,8 @@ For one firm and a handful of installs it is deferred; see `BACKLOG.md`.
 | Separate preloads per window type | Minimal API surface per window via contextBridge |
 | Levenshtein for fuzzy matching | Simple, no external NLP dependency, good enough for client names |
 | 5 retries with exponential backoff | Handles flaky networks and transient server errors |
+| A 429 pauses the whole queue for Retry-After, using no retry | The limit is per firm and user, so the next file would be refused too; a rate limit is not a fault in the file |
+| Tray flyout window, plain menu on right-click | Windows draws native menus, so status, buttons and alerts need a window of our own; the plain menu stays for keyboard and screen-reader users and as a fallback |
 | 30s network polling for auto-reconnect | Retries failed files automatically when connection is restored |
 | `webUtils.getPathForFile()` | Electron's API for getting absolute paths from drag-and-drop files |
 | Browser OAuth as primary login | Avoids users having to find and copy API tokens manually |
@@ -1131,11 +1155,15 @@ taxone-desktop/
 │   ├── icon.ico                  # Windows exe, shortcuts, installer and uninstaller (16–256 px)
 │   ├── icon.icns                 # macOS icon (wired; no mac build is made)
 │   ├── icon.png                  # App window icon (1024x1024)
-│   ├── tray-icon*.png            # Tray, dark ring (light taskbar), 1x/1.25x/1.5x/2x
-│   └── tray-icon-white*.png      # Tray, white ring (dark taskbar), 1x/1.25x/1.5x/2x
+│   ├── tray-icon*.png            # Tray, dark ring (light taskbar), 1x/1.25x/1.5x/2x; -alert twins with the amber dot
+│   └── tray-icon-white*.png      # Tray, white ring (dark taskbar), 1x/1.25x/1.5x/2x; -alert twins with the amber dot
 ├── src/
 │   ├── main.js                   # App entry — inherited-TLS-override guard, userData pin, lifecycle, tray, windows, IPC handlers, queue init, protocol handler
-│   ├── tray-icon.js              # Which tray icon: the taskbar's light/dark mode (registry on Windows)
+│   ├── tray-icon.js              # Which tray icon: the taskbar's light/dark mode (registry on Windows), and the -alert twin
+│   ├── tray-state.js             # buildTrayState / nativeMenuTemplate / trayTooltip: what the flyout, right-click menu and tooltip show (pure)
+│   ├── flyout.js                 # The tray flyout window: open/close, the reopen guard, own-sender check
+│   ├── flyout-position.js        # Where the flyout goes: taskbar edge, clamping (pure)
+│   ├── retry-after.js            # Reading Retry-After on a 429 (pure)
 │   ├── protocol.js               # The deep-link schemes (quework-desktop, taxone-desktop) and the command-line match
 │   ├── auth.js                   # Token storage (keytar + electron-store fallback), server URL allowlist, legacy-host migration, persisted-host check, userData tripwire
 │   ├── startup.js                # resolveStartup — login-or-resume decision, stored host checked before the first request
@@ -1150,17 +1178,24 @@ taxone-desktop/
 │   ├── migration-ipc.js          # IPC handler registration for file upload tool, Excel export
 │   ├── preload.js                # contextBridge for login/settings/confirm windows (window.taxone)
 │   ├── preload-migration.js      # contextBridge for file upload window (window.electronAPI.migration)
+│   ├── preload-flyout.js         # contextBridge for the tray flyout (window.quework, four calls)
 │   └── renderer/
 │       ├── login.html            # Browser OAuth + manual token paste, server URL auto-fill
 │       ├── settings.html         # Watch folder config, connection status, auto-launch toggle, sign in/out
 │       ├── confirm-upload.html   # Per-file upload: rename, client search, folder browser, cancel
-│       └── migration.html        # File upload tool: import/queue/history tabs, auth guards, Excel export, drop overlay
+│       ├── migration.html        # File upload tool: import/queue/history tabs, auth guards, Excel export, drop overlay
+│       ├── flyout.html           # Tray flyout: status, attention rows, recent uploads, ⋯ menu (light/dark)
+│       └── flyout-view.js        # Draws the flyout from state, text only
 ├── scripts/
 │   ├── dev.js                    # `npm run dev` launcher — adds Herd's CA via NODE_EXTRA_CA_CERTS; never packaged
 │   └── generate-icons.mjs        # Regenerates every icon in assets/ from assets/brand/; never packaged
 ├── test/
 │   ├── run-all.js                # Runs every *.test.js, one process each (the suites stub Module._load)
-│   ├── auto-launch.test.js       # Run-key reconciliation, including the Task-Manager-disabled case
+│   ├── auto-launch.test.js       # Run-key reconciliation, including the Task-Manager-disabled case; autoLaunchState / autoLaunchSettingsFor
+│   ├── flyout.test.js            # Flyout placement, open/close and reopen guard, own sender; page CSP and bridge
+│   ├── tray-state.test.js        # Every row, status and menu item; recent uploads; tooltip
+│   ├── retry-after.test.js       # Retry-After parsing and clamps; the API client's 429 message
+│   ├── watcher-existing.test.js  # Files already in the folder reported only with includeExisting (real chokidar)
 │   ├── brand-assets.test.js      # Icons: masters pinned, sizes, opaque app icon, gap visible at 32 px, tray choice, wiring
 │   ├── dev-launcher.test.js      # Dev CA resolution; scripts/ stays outside the packaged files
 │   ├── enforce-persisted-host.test.js # Stored host checked on read; both token stores cleared; resolveStartup
@@ -1168,7 +1203,7 @@ taxone-desktop/
 │   ├── migrate-watch-path.test.js    # ~/TaxoneWatch pinning vs. fresh installs
 │   ├── reconnect.test.js         # The 30s tick never rejects and never retries for a rejected host
 │   ├── release-config.test.js    # Publish config, --publish never locally, release.yml permissions/pins/dry run
-│   ├── startup-gating.test.js    # Real main.js on a fake Electron: a rejected host starts nothing but updates; tray update items
+│   ├── startup-gating.test.js    # Real main.js on a fake Electron: a rejected host starts nothing but updates; tray update items; flyout IPC, Quit with files waiting, existing files, Start with Windows
 │   ├── tls-tripwire.test.js      # Nothing in src/, scripts/, package.json or electron-builder.yml relaxes certificate verification
 │   ├── tls-verification.test.js  # Local HTTPS server: rejection, env override, dev CA, hostname check, error naming
 │   ├── update-policy.test.js     # Each restart blocker alone; withdrawal in both directions

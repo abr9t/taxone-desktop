@@ -108,7 +108,14 @@
         $('menuSignOut').textContent = state.signedIn ? 'Sign out' : 'Sign in';
         $('menuSignOut').dataset.action = state.signedIn ? 'sign-out' : 'sign-in';
 
-        api.reportHeight(document.documentElement.scrollHeight);
+        reportHeight();
+    }
+
+    // The panel's own content height plus the body's 16px padding top and
+    // bottom. Not the document's height: that is at least the window's, so
+    // the flyout could grow but never shrink back.
+    function reportHeight() {
+        api.reportHeight($('panel').scrollHeight + 32);
     }
 
     function setMenu(open) {
@@ -118,7 +125,7 @@
             const first = $('menu').querySelector('button:not([hidden])');
             if (first) first.focus();
         }
-        api.reportHeight(document.documentElement.scrollHeight);
+        reportHeight();
     }
 
     document.addEventListener('click', (e) => {
