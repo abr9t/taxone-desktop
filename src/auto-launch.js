@@ -56,4 +56,41 @@ function reconcileAutoLaunch(deps = {}) {
     }
 }
 
-module.exports = { reconcileAutoLaunch, AUTO_LAUNCH_ENTRY_NAME };
+/**
+ * Whether the app really starts with Windows (Batch DT3). openAtLogin only
+ * says the Run value exists; Task Manager and Windows Settings turn startup
+ * off without removing it (the StartupApproved flag Electron reports as
+ * launchItems[].enabled), and the Settings checkbox used to show such an
+ * entry as on.
+ *
+ * @param {{openAtLogin?: boolean, launchItems?: Array<{name: string, enabled?: boolean}>}} settings
+ *   app.getLoginItemSettings()
+ * @returns {{on: boolean, disabledElsewhere: boolean}}
+ */
+function autoLaunchState(settings) {
+    const items = settings && Array.isArray(settings.launchItems) ? settings.launchItems : null;
+    if (items) {
+        const entry = items.find(item => item.name === AUTO_LAUNCH_ENTRY_NAME);
+        if (!entry) return { on: false, disabledElsewhere: false };
+        const disabled = entry.enabled === false;
+        return { on: !disabled, disabledElsewhere: disabled };
+    }
+    // Not Windows: no launchItems, only openAtLogin.
+    return { on: !!(settings && settings.openAtLogin), disabledElsewhere: false };
+}
+
+/**
+ * What to pass to setLoginItemSettings for the checkbox. Turning it on also
+ * sets enabled, so an entry switched off in Task Manager comes back on:
+ * ticking the box is the person saying so. Turning it off removes the value.
+ *
+ * @param {boolean} on
+ * @param {string} execPath
+ */
+function autoLaunchSettingsFor(on, execPath) {
+    return on
+        ? { openAtLogin: true, path: execPath, enabled: true }
+        : { openAtLogin: false, path: execPath };
+}
+
+module.exports = { reconcileAutoLaunch, autoLaunchState, autoLaunchSettingsFor, AUTO_LAUNCH_ENTRY_NAME };

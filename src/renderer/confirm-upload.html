@@ -263,12 +263,22 @@
         let currentParentId = null;  // null = root
         let folderStack = [];        // breadcrumb stack [{id, name}]
         let searchTimeout = null;
+        let queueTotal = 0;          // files in the queue, the one on screen included
 
         const $ = (id) => document.getElementById(id);
 
         // ── Queue events ────────────────────────────────
         window.taxone.onQueueUpdated((data) => {
+            queueTotal = data.total;
             updateBadge(data.total);
+            // A file that lands while "Uploaded!" is showing must not reset
+            // the form to the file just uploaded (it is still first in the
+            // queue until Next): only the button changes.
+            const sameFile = currentFile && data.current && data.current.filePath === currentFile.filePath;
+            if (sameFile && $('successOverlay').style.display === 'flex') {
+                $('nextBtn').textContent = data.total > 1 ? 'Next File' : 'Done';
+                return;
+            }
             if (data.current) showFile(data.current);
         });
 
@@ -528,10 +538,13 @@
                 clientId: selectedClientId,
                 folderPath,
                 filename: getFullFilename(),
+                clientName: selectedClientName,
             });
 
             if (result.success) {
                 $('uploadingOverlay').style.display = 'none';
+                // The last file: nothing comes next, so the button closes.
+                $('nextBtn').textContent = queueTotal > 1 ? 'Next File' : 'Done';
                 $('successFile').textContent = getFullFilename();
                 $('successDest').textContent = `→ ${selectedClientName}${folderPath ? ' / ' + folderPath : ''}`;
                 $('successOverlay').style.display = 'flex';

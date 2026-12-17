@@ -76,6 +76,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         onFileUpdate: (callback) => {
             ipcRenderer.on('migration:file-update', (_event, file) => callback(file));
         },
+        // The tray flyout's "Show" on failed uploads (Batch DT3).
+        onShowFailed: (callback) => {
+            ipcRenderer.on('migration:show-failed', () => callback());
+        },
         onAuthChanged: (callback) => {
             ipcRenderer.on('migration:auth-changed', (_event, authed) => callback(authed));
         },

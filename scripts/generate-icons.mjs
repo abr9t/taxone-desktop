@@ -52,6 +52,10 @@ const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 const TRAY_SCALES = [[1, ''], [1.25, '@1.25x'], [1.5, '@1.5x'], [2, '@2x']];
 const TRAY_BASE = 16;
 
+/* The attention dot on the -alert tray icons, in the 0 0 100 100 box:
+   Quework amber, big enough to read at 16 px (about 6 px across). */
+const ALERT_DOT = { cx: 79, cy: 21, r: 19, fill: '#FE9A00' };
+
 /** The drawing inside a master SVG: everything between <svg …> and </svg>. */
 function masterBody(file) {
     const svg = readFileSync(join(BRAND, file), 'utf8');
@@ -120,10 +124,15 @@ async function main() {
 
         // Tray: dark ring for a light taskbar, white ring for a dark one
         // (src/tray-icon.js picks). Transparent, cropped close.
+        // Each also has an -alert twin with the amber dot (Batch DT3): shown
+        // while something needs attention (files waiting, failed uploads, a
+        // stalled queue). The dot sits top right, over the ring's gap side.
         for (const [variant, body] of [['tray-icon', dark], ['tray-icon-white', white]]) {
             const tray = squareIcon(body, { padding: 0.04 });
+            const alert = tray.replace('</svg>', `<circle cx="${ALERT_DOT.cx}" cy="${ALERT_DOT.cy}" r="${ALERT_DOT.r}" fill="${ALERT_DOT.fill}"/></svg>`);
             for (const [scale, suffix] of TRAY_SCALES) {
                 write(`${variant}${suffix}.png`, png(tray, Math.round(TRAY_BASE * scale)));
+                write(`${variant}-alert${suffix}.png`, png(alert, Math.round(TRAY_BASE * scale)));
             }
         }
     } finally {

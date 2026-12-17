@@ -197,6 +197,27 @@ assert.ok(ring('tray-icon@2x.png').r < 60 && ring('tray-icon@2x.png').a > 200, '
 assert.ok(ring('tray-icon-white@2x.png').r > 200, 'tray-icon-white: white ring');
 ok('tray icons: transparent 16/20/24/32 px, dark ring and white ring variants');
 
+// The -alert twins (Batch DT3): same sizes, same ring, plus an amber dot top
+// right that the plain icon does not have there.
+for (const variant of ['tray-icon', 'tray-icon-white']) {
+    for (const [suffix, size] of [['', 16], ['@1.25x', 20], ['@1.5x', 24], ['@2x', 32]]) {
+        const img = decodePng(asset(`${variant}-alert${suffix}.png`));
+        assert.strictEqual(img.width, size, `${variant}-alert${suffix}`);
+        assert.strictEqual(img.colorType, 6, `${variant}-alert${suffix} must keep its alpha channel`);
+        assert.strictEqual(img.pixel(0, 0).a, 0, `${variant}-alert${suffix}: corner should be transparent`);
+        const dot = { x: Math.round(size * 0.79), y: Math.round(size * 0.21) };
+        assert.ok(isAmber(img.pixel(dot.x, dot.y)), `${variant}-alert${suffix}: amber dot at ${dot.x},${dot.y}`);
+        const plain = decodePng(asset(`${variant}${suffix}.png`)).pixel(dot.x, dot.y);
+        assert.ok(!isAmber(plain), `${variant}${suffix}: no dot on the plain icon (the check above discriminates)`);
+    }
+}
+assert.ok(ring('tray-icon-alert@2x.png').r < 60, 'tray-icon-alert: still the dark ring');
+assert.ok(ring('tray-icon-white-alert@2x.png').r > 200, 'tray-icon-white-alert: still the white ring');
+assert.strictEqual(trayIcon.trayIconFile(true, true), 'tray-icon-alert.png');
+assert.strictEqual(trayIcon.trayIconFile(false, true), 'tray-icon-white-alert.png');
+assert.strictEqual(trayIcon.trayIconFile(false, false), 'tray-icon-white.png');
+ok('tray alert icons: amber dot on both variants at every size; trayIconFile picks them');
+
 const sample = (v) => `\r\nHKEY_CURRENT_USER\\${trayIcon.PERSONALIZE_KEY.slice(5)}\r\n    SystemUsesLightTheme    REG_DWORD    ${v}\r\n\r\n`;
 assert.strictEqual(trayIcon.parseSystemUsesLightTheme(sample('0x1')), true);
 assert.strictEqual(trayIcon.parseSystemUsesLightTheme(sample('0x0')), false);

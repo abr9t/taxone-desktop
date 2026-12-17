@@ -7,7 +7,7 @@
 const inheritedTlsOverride = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, nativeTheme, dialog, shell, Notification } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, nativeTheme, dialog, shell, Notification, screen } = require('electron');
 const path = require('path');
 const { execFile } = require('child_process');
 
@@ -36,13 +36,15 @@ const uploader = require('./uploader');
 const { MigrationQueue } = require('./migration');
 const { registerMigrationIPC, createMigrationUploadFn } = require('./migration-ipc');
 const { debugLog } = require('./debug-log');
-const { reconcileAutoLaunch, AUTO_LAUNCH_ENTRY_NAME } = require('./auto-launch');
+const { reconcileAutoLaunch, autoLaunchState, autoLaunchSettingsFor, AUTO_LAUNCH_ENTRY_NAME } = require('./auto-launch');
 const { retryFailedIfOnline } = require('./reconnect');
 const { resolveStartup } = require('./startup');
 const { createUpdateController } = require('./updater');
 const { isFirstLaunchOfVersion } = require('./update-policy');
 const { PROTOCOL_SCHEMES, findProtocolUrl, isProtocolUrl } = require('./protocol');
 const { trayIconFile, isTaskbarLight } = require('./tray-icon');
+const { buildTrayState, nativeMenuTemplate, trayTooltip } = require('./tray-state');
+const { createFlyout } = require('./flyout');
 const Store = require('electron-store');
 const appStore = new Store();
 
@@ -66,6 +68,13 @@ let migrationQueue = null;
 let updates = null;            // the update controller; null when unpackaged or not started
 let trayStatus = 'disconnected';
 let directUploads = 0;         // confirm-window uploads in flight (upload:file)
+let flyout = null;             // the tray flyout (src/flyout.js), made on first open
+let flyoutOpenCount = 0;       // goes up on each open, so the page can reset its menu
+let trayAlert = false;         // the tray icon shows the attention dot
+let trayRefreshTimer = null;
+// Confirm-window uploads this run, for the flyout's Recent uploads (the
+// queue keeps its own history). Names only, newest first, capped.
+const recentDirect = [];
 
 // Why the sign-in window was opened at startup, when there is something to
 // say — e.g. a stored host was rejected and cleared. Shown by login.html;
@@ -334,9 +343,9 @@ app.on('before-quit', () => {
 
 // ─── Tray ─────────────────────────────────────────────────────────
 
-function loadTrayIcon(lightTaskbar) {
+function loadTrayIcon(lightTaskbar, alert) {
     try {
-        return nativeImage.createFromPath(path.join(__dirname, '..', 'assets', trayIconFile(lightTaskbar)));
+        return nativeImage.createFromPath(path.join(__dirname, '..', 'assets', trayIconFile(lightTaskbar, alert)));
     } catch {
         return nativeImage.createEmpty();
     }
@@ -344,93 +353,227 @@ function loadTrayIcon(lightTaskbar) {
 
 // Starts with the white ring (a dark taskbar, the Windows default), then
 // switches if the taskbar turns out to be light, and again whenever the
-// system theme changes. Only the newest check may set the image.
+// system theme changes or the attention dot comes or goes. Only the newest
+// check may set the image.
 let trayIconCheck = 0;
 function refreshTrayIcon() {
     const check = ++trayIconCheck;
+    const alert = trayAlert;
     isTaskbarLight({ platform: process.platform, execFile, nativeTheme })
         .then((light) => {
-            if (tray && check === trayIconCheck) tray.setImage(loadTrayIcon(light));
+            if (tray && check === trayIconCheck) tray.setImage(loadTrayIcon(light, alert));
         })
         .catch(() => {});
 }
 
 function createTray() {
-    tray = new Tray(loadTrayIcon(false));
+    tray = new Tray(loadTrayIcon(false, false));
     refreshTrayIcon();
     nativeTheme.on('updated', refreshTrayIcon);
     tray.setToolTip('Quework Desktop');
     updateTrayMenu('disconnected');
-    tray.on('click', () => showMigrationTool());
+    // Left-click: the flyout. Right-click: the plain menu, for keyboard and
+    // screen-reader users and as the way in if the flyout ever fails.
+    tray.on('click', () => toggleFlyout());
     tray.on('double-click', () => showMigrationTool());
     tray.on('right-click', () => {
         if (trayMenu) tray.popUpContextMenu(trayMenu);
     });
 }
 
+function toggleFlyout() {
+    try {
+        if (!flyout) {
+            flyout = createFlyout({
+                BrowserWindow,
+                screen,
+                getTrayBounds: () => (tray ? tray.getBounds() : null),
+                preload: path.join(__dirname, 'preload-flyout.js'),
+                html: path.join(__dirname, 'renderer', 'flyout.html'),
+            });
+        }
+        if (!flyout.isVisible()) flyoutOpenCount++;
+        if (flyout.toggle() === 'shown') flyout.send('flyout:state', currentTrayState());
+    } catch (err) {
+        // The right-click menu still works; say so rather than do nothing.
+        debugLog(`[tray] Flyout failed: ${err.message}`);
+        if (trayMenu && tray) tray.popUpContextMenu(trayMenu);
+    }
+}
+
+// The newest failed file's error, for the flyout's "Last error" line.
+function lastQueueError() {
+    if (!migrationQueue) return null;
+    const failed = (migrationQueue.files || []).filter(f => f.status === 'failed' && f.error);
+    return failed.length ? failed[failed.length - 1].error : null;
+}
+
+function serverHost() {
+    try {
+        const url = auth.getServerUrl();
+        return url ? new URL(url).host : null;
+    } catch {
+        return null;
+    }
+}
+
+function currentAutoLaunch() {
+    try {
+        return autoLaunchState(app.getLoginItemSettings());
+    } catch {
+        return null;
+    }
+}
+
+function currentTrayState() {
+    const stats = migrationQueue ? { ...migrationQueue.getStats(), lastError: lastQueueError() } : null;
+    const history = migrationQueue && Array.isArray(migrationQueue.history) ? migrationQueue.history.slice(0, 5) : [];
+    const state = buildTrayState({
+        version: app.getVersion(),
+        serverHost: trayStatus === 'disconnected' ? null : serverHost(),
+        connection: trayStatus,
+        watchPath: watcher.getWatchPath(),
+        waitingConfirm: pendingFiles.length,
+        directUploads,
+        queue: stats,
+        update: updates ? { downloadedVersion: updates.downloadedVersion, checking: updates.checking } : null,
+        recent: [...history, ...recentDirect],
+        autoLaunch: currentAutoLaunch(),
+        now: Date.now(),
+    });
+    return { ...state, openCount: flyoutOpenCount };
+}
+
 function updateTrayMenu(status) {
     trayStatus = status;
-    const statusLabel = {
-        disconnected: '⚪ Not connected',
-        watching: '🟢 Watching for files',
-        uploading: '🟡 Uploading...',
-        error: '🔴 Error — check settings',
-    }[status] || status;
-
-    const watchPath = watcher.getWatchPath();
-    const queueCount = pendingFiles.length;
-
-    const menu = Menu.buildFromTemplate([
-        { label: 'Quework Desktop', enabled: false },
-        // So staff can read which build they run without opening anything.
-        { label: `Version ${app.getVersion()}`, enabled: false },
-        { type: 'separator' },
-        {
-            label: '⬆ File Upload',
-            click: () => showMigrationTool(),
-        },
-        { type: 'separator' },
-        { label: 'WATCH FOLDER', enabled: false },
-        { label: statusLabel, enabled: false },
-        ...(watchPath ? [
-            { label: `📁 ${watchPath}`, enabled: false },
-            {
-                label: 'Open Watch Folder',
-                enabled: !!watchPath,
-                click: () => { if (watchPath) shell.openPath(watchPath); }
-            },
-        ] : []),
-        ...(queueCount > 0 ? [{ label: `📋 ${queueCount} file(s) pending`, enabled: false }] : []),
-        { type: 'separator' },
-        { label: 'Settings...', click: () => showSettings() },
-        ...updateMenuItems(),
-        { type: 'separator' },
-        ...(status === 'disconnected' ? [
-            {
-                label: 'Sign In',
-                click: () => showLogin(),
-            },
-        ] : [
-            {
-                label: 'Sign Out',
-                click: async () => {
-                    watcher.stop();
-                    await auth.clearToken();
-                    updateTrayMenu('disconnected');
-
-                    if (migrationWindow && !migrationWindow.isDestroyed()) {
-                        migrationWindow.webContents.send('migration:auth-changed', false);
-                    }
-
-                    showLogin();
-                },
-            },
-        ]),
-        { label: 'Quit Quework Desktop', click: () => app.quit() },
-    ]);
-
-    trayMenu = menu;
+    refreshTray();
 }
+
+// Rebuilds the right-click menu, the tooltip, the attention dot and the open
+// flyout from one state. Never throws: a broken tray must not take the
+// queue or an upload handler with it.
+function refreshTray() {
+    try {
+        const state = currentTrayState();
+        trayMenu = Menu.buildFromTemplate(nativeMenuTemplate(state, trayActions));
+        if (tray) {
+            tray.setToolTip(trayTooltip(state));
+            if (state.attention !== trayAlert) {
+                trayAlert = state.attention;
+                refreshTrayIcon();
+            }
+        }
+        if (flyout && flyout.isVisible()) flyout.send('flyout:state', state);
+    } catch (err) {
+        debugLog(`[tray] Could not refresh: ${err.message}`);
+    }
+}
+
+// Queue progress fires per file and per status change; the tray only needs
+// to catch up a few times a second.
+function refreshTraySoon() {
+    if (trayRefreshTimer) return;
+    trayRefreshTimer = setTimeout(() => {
+        trayRefreshTimer = null;
+        refreshTray();
+    }, 250);
+}
+
+async function signOut() {
+    watcher.stop();
+    await auth.clearToken();
+    updateTrayMenu('disconnected');
+
+    if (migrationWindow && !migrationWindow.isDestroyed()) {
+        migrationWindow.webContents.send('migration:auth-changed', false);
+    }
+
+    showLogin();
+}
+
+// Quitting drops the files waiting in the confirm window (they are only in
+// memory), so ask first. The files themselves stay in the folder.
+async function quitApp() {
+    if (pendingFiles.length === 0) {
+        app.quit();
+        return;
+    }
+    const n = pendingFiles.length;
+    const offeredAgain = watcher.getMoveAfterUpload();
+    const { response } = await dialog.showMessageBox({
+        type: 'warning',
+        buttons: ['Cancel', 'Quit anyway'],
+        defaultId: 0,
+        cancelId: 0,
+        title: 'Quit Quework Desktop?',
+        message: `${n} ${n === 1 ? 'file has' : 'files have'} not been uploaded yet.`,
+        detail: offeredAgain
+            ? 'They stay in your watch folder, and Quework Desktop offers them again the next time it starts.'
+            : 'They stay in your watch folder, but Quework Desktop will not ask about them again. '
+                + 'Upload them from File Upload, or turn on "Move files to Uploaded" in Settings.',
+    });
+    if (response === 1) app.quit();
+}
+
+// Every tray action, by name: the right-click menu's items and the flyout's
+// buttons both go through this one list. The flyout can ask for nothing else.
+const trayActions = {
+    'open-flyout': () => toggleFlyout(),
+    'upload-files': () => showMigrationTool(),
+    'open-folder': () => {
+        const p = watcher.getWatchPath();
+        if (p) shell.openPath(p);
+    },
+    'review-waiting': () => showConfirmUpload(),
+    'retry-failed': () => { if (migrationQueue) migrationQueue.retryAllFailed(); },
+    'show-failed': () => showMigrationTool({ showFailed: true }),
+    'show-queue': () => showMigrationTool(),
+    'resume-queue': () => { if (migrationQueue) migrationQueue.start(); refreshTray(); },
+    'settings': () => showSettings(),
+    'check-updates': () => { if (updates) checkForUpdatesNow(); },
+    'restart-update': () => { if (updates) restartToUpdate(); },
+    'toggle-auto-launch': () => {
+        const state = currentAutoLaunch();
+        app.setLoginItemSettings(autoLaunchSettingsFor(!(state && state.on), process.execPath));
+        refreshTray();
+    },
+    'open-debug-log': () => shell.openPath(path.join(app.getPath('userData'), 'debug.log')),
+    'sign-in': () => showLogin(),
+    'sign-out': () => signOut(),
+    'quit': () => quitApp(),
+};
+
+// The flyout's page, and only it, may call these.
+ipcMain.handle('flyout:get-state', (event) => {
+    if (!flyout || !flyout.isOwnSender(event.sender)) return null;
+    return currentTrayState();
+});
+
+ipcMain.handle('flyout:action', (event, name) => {
+    if (!flyout || !flyout.isOwnSender(event.sender)) return { ok: false };
+    if (name === 'close') {
+        flyout.hide();
+        return { ok: true };
+    }
+    if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(trayActions, name) || name === 'open-flyout') {
+        return { ok: false };
+    }
+    // A window the action opens takes the focus anyway; hide first so the
+    // flyout never sits over a dialog. Settings changes keep it open.
+    if (name !== 'toggle-auto-launch' && name !== 'retry-failed' && name !== 'resume-queue' && name !== 'check-updates') {
+        flyout.hide();
+    }
+    try {
+        trayActions[name]();
+    } catch (err) {
+        debugLog(`[tray] Action ${name} failed: ${err.message}`);
+    }
+    return { ok: true };
+});
+
+ipcMain.on('flyout:height', (event, height) => {
+    if (flyout && flyout.isOwnSender(event.sender)) flyout.setHeight(height);
+});
 
 // ─── Updates ──────────────────────────────────────────────────────
 //
@@ -475,7 +618,7 @@ function loadUpdates(version, firstLaunchOfVersion) {
                 unconfirmedFiles: pendingFiles.length,
                 directUploads,
             }),
-            onChange: () => { if (tray) updateTrayMenu(trayStatus); },
+            onChange: () => { if (tray) refreshTray(); },
             notify: body => new Notification({ title: 'Quework Desktop', body }).show(),
             // Looked up at call time, not captured, so tests can watch them.
             timers: {
@@ -485,24 +628,11 @@ function loadUpdates(version, firstLaunchOfVersion) {
         });
         updates.start({ firstLaunchOfVersion });
         debugLog(`[updater] Started for ${version}`);
-        if (tray) updateTrayMenu(trayStatus);
+        if (tray) refreshTray();
     } catch (err) {
         updates = null;
         debugLog(`[updater] Not started: ${err.message}`);
     }
-}
-
-function updateMenuItems() {
-    if (!updates) return [];
-    const ready = updates.downloadedVersion;
-    return [
-        ...(ready ? [{ label: `Restart to Update (${ready})`, click: () => restartToUpdate() }] : []),
-        {
-            label: updates.checking ? 'Checking for Updates...' : 'Check for Updates',
-            enabled: !updates.checking,
-            click: () => checkForUpdatesNow(),
-        },
-    ];
 }
 
 async function checkForUpdatesNow() {
@@ -515,7 +645,7 @@ async function checkForUpdatesNow() {
         if (!outcome.ok) {
             body = 'Could not check for updates. Details are in debug.log; the app will try again later.';
         } else if (offered && offered === updates.downloadedVersion) {
-            body = `Quework Desktop ${offered} is ready. Choose "Restart to Update" in the tray menu, or quit to install it.`;
+            body = `Quework Desktop ${offered} is ready. Choose "Restart to update" in the Quework tray panel, or quit to install it.`;
         } else if (offered) {
             body = `Downloading Quework Desktop ${offered} in the background.`;
         } else {
@@ -535,7 +665,7 @@ function restartToUpdate() {
             // The menu was built while an update was ready, and a check since
             // withdrew it (src/update-policy.js decideAfterCheck). Nothing is
             // in flight to wait for; say what happened instead.
-            if (tray) updateTrayMenu(trayStatus);
+            if (tray) refreshTray();
             dialog.showMessageBox({
                 type: 'info',
                 buttons: ['OK'],
@@ -630,9 +760,11 @@ function showConfirmUpload() {
     confirmWindow.on('closed', () => { confirmWindow = null; });
 }
 
-function showMigrationTool() {
+function showMigrationTool({ showFailed = false } = {}) {
 
     if (migrationWindow && !migrationWindow.isDestroyed()) {
+        if (showFailed) migrationWindow.webContents.send('migration:show-failed');
+        if (migrationWindow.isMinimized && migrationWindow.isMinimized()) migrationWindow.restore();
         migrationWindow.focus();
         return;
     }
@@ -654,12 +786,18 @@ function showMigrationTool() {
 
     migrationWindow.setMenuBarVisibility(false);
     migrationWindow.loadFile(path.join(__dirname, 'renderer', 'migration.html'));
+    if (showFailed) {
+        const win = migrationWindow;
+        win.webContents.on('did-finish-load', () => {
+            if (!win.isDestroyed()) win.webContents.send('migration:show-failed');
+        });
+    }
     migrationWindow.on('close', () => {
         if (!appStore.get('hasClosedUploadWindow')) {
             appStore.set('hasClosedUploadWindow', true);
             new Notification({
                 title: 'Quework Desktop',
-                body: 'The app is still running in the system tray. Right-click the tray icon for options.',
+                body: 'The app is still running in the system tray. Click the Quework icon there to see uploads and options.',
             }).show();
         }
     });
@@ -668,11 +806,16 @@ function showMigrationTool() {
 
 // ─── File Queue ───────────────────────────────────────────────────
 
-function enqueueFile(fileInfo) {
+// existing: the file was already in the folder when watching started (it
+// landed while the app was closed). Those wait quietly; startWatching()
+// says how many once the scan is done, rather than a window per file.
+function enqueueFile(fileInfo, { existing = false } = {}) {
+    // A restarted watcher (Settings > Save) reports the folder again.
+    if (pendingFiles.some(f => f.filePath === fileInfo.filePath)) return;
     pendingFiles.push(fileInfo);
     console.log(`[queue] Added: ${fileInfo.fileName} (${pendingFiles.length} pending)`);
     updateTrayMenu('watching');
-    showConfirmUpload();
+    if (!existing) showConfirmUpload();
 }
 
 function initMigrationQueue() {
@@ -688,9 +831,7 @@ function initMigrationQueue() {
             if (migrationWindow && !migrationWindow.isDestroyed()) {
                 migrationWindow.webContents.send('migration:progress', stats);
             }
-            if (stats.queueStatus === 'running' && tray) {
-                tray.setToolTip(`Quework — Migrating: ${stats.completed}/${stats.total} (${stats.percent}%)`);
-            }
+            refreshTraySoon();
         },
         onFileUpdate: (file) => {
             if (migrationWindow && !migrationWindow.isDestroyed()) {
@@ -744,11 +885,31 @@ function startWatching() {
         return;
     }
 
-    watcher.start((fileInfo) => {
-        enqueueFile(fileInfo);
+    // With "Move to Uploaded" on, a file still outside Uploaded/ and
+    // Cancelled/ was never filed, so files that landed while the app was
+    // closed are offered too. With it off, every old file would be offered
+    // at every start: only new ones are.
+    const includeExisting = watcher.getMoveAfterUpload();
+    watcher.start((fileInfo, meta) => {
+        enqueueFile(fileInfo, meta);
+    }, {
+        includeExisting,
+        onReady: (existingCount) => {
+            if (existingCount > 0) notifyExistingFiles(existingCount);
+        },
     });
 
     updateTrayMenu('watching');
+}
+
+function notifyExistingFiles(count) {
+    const n = new Notification({
+        title: 'Quework Desktop',
+        body: `${count} ${count === 1 ? 'file is' : 'files are'} waiting in your watch folder. `
+            + 'Click to upload, or open Quework in the tray.',
+    });
+    if (typeof n.on === 'function') n.on('click', () => showConfirmUpload());
+    n.show();
 }
 
 // ─── IPC Handlers ─────────────────────────────────────────────────
@@ -810,15 +971,7 @@ ipcMain.handle('settings:save', async (_, { watchPath, moveAfterUpload }) => {
 });
 
 ipcMain.handle('auth:sign-out', async () => {
-    watcher.stop();
-    await auth.clearToken();
-    updateTrayMenu('disconnected');
-
-    if (migrationWindow && !migrationWindow.isDestroyed()) {
-        migrationWindow.webContents.send('migration:auth-changed', false);
-    }
-
-    showLogin();
+    await signOut();
     return { success: true };
 });
 
@@ -826,14 +979,17 @@ ipcMain.handle('settings:show-login', async () => {
     showLogin();
 });
 
+// {on, disabledElsewhere}: whether Windows will really start the app, which
+// openAtLogin alone does not say (src/auto-launch.js, autoLaunchState).
 ipcMain.handle('settings:get-auto-launch', async () => {
-    return app.getLoginItemSettings().openAtLogin;
+    return autoLaunchState(app.getLoginItemSettings());
 });
 
 ipcMain.handle('settings:set-auto-launch', async (_event, enabled) => {
     // Explicit path so enabling always records the running executable,
     // rather than whatever process.execPath defaulted to at the time.
-    app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath });
+    app.setLoginItemSettings(autoLaunchSettingsFor(enabled === true, process.execPath));
+    refreshTray();
     return { success: true };
 });
 
@@ -867,7 +1023,7 @@ ipcMain.handle('clients:folders', async (_, clientId, parentId) => {
 });
 
 // Upload
-ipcMain.handle('upload:file', async (_, { filePath, clientId, folderPath, filename }) => {
+ipcMain.handle('upload:file', async (_, { filePath, clientId, folderPath, filename, clientName }) => {
     directUploads++;
     try {
         updateTrayMenu('uploading');
@@ -877,6 +1033,15 @@ ipcMain.handle('upload:file', async (_, { filePath, clientId, folderPath, filena
         if (watcher.getMoveAfterUpload()) {
             watcher.moveToUploaded(filePath);
         }
+
+        // Display only (the flyout's Recent uploads): never sent anywhere.
+        recentDirect.unshift({
+            filename: String(result.filename || filename || path.basename(filePath)).slice(0, 255),
+            clientName: typeof clientName === 'string' ? clientName.slice(0, 200) : '',
+            uploadedAt: Date.now(),
+        });
+        recentDirect.length = Math.min(recentDirect.length, 5);
+        refreshTray();
 
         new Notification({
             title: 'Quework — Upload Complete',

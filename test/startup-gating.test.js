@@ -64,7 +64,7 @@ const electron = {
     Tray: class { constructor() { seen.order.push('tray'); } setToolTip() {} setImage() {} on() {} popUpContextMenu() {} },
     nativeTheme: { shouldUseDarkColors: false, on() {} },
     Menu: { buildFromTemplate: t => { seen.menu = t; return t; } },
-    ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } },
+    ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on: (ch, fn) => { handlers[`on:${ch}`] = fn; } },
     nativeImage: { createFromPath: () => ({}), createEmpty: () => ({}) },
     dialog: {
         showMessageBox: async o => { seen.dialogs.push(o); return { response: 0 }; },

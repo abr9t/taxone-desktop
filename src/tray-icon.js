@@ -45,10 +45,14 @@ function parseSystemUsesLightTheme(output) {
 
 /**
  * @param {boolean} lightTaskbar
+ * @param {boolean} [alert=false] - the twin with the amber attention dot
+ *   (Batch DT3), shown while the tray flyout has something that needs the
+ *   person (src/tray-state.js, state.attention)
  * @returns {string} the file name in assets/
  */
-function trayIconFile(lightTaskbar) {
-    return lightTaskbar ? TRAY_ICON_FOR_LIGHT_TASKBAR : TRAY_ICON_FOR_DARK_TASKBAR;
+function trayIconFile(lightTaskbar, alert = false) {
+    const file = lightTaskbar ? TRAY_ICON_FOR_LIGHT_TASKBAR : TRAY_ICON_FOR_DARK_TASKBAR;
+    return alert ? file.replace(/\.png$/, '-alert.png') : file;
 }
 
 /**
