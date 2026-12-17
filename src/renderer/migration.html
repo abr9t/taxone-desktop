@@ -1865,6 +1865,12 @@ api.onAuthChanged((authed) => {
     updateAuthUI();
 });
 
+// The tray flyout's "Show" on failed uploads: the Queue tab, Failed only.
+api.onShowFailed(() => {
+    switchTab('queue');
+    setFilter('failed');
+});
+
 // ── Init ───────────────────────────────────────────────────────────────
 
 async function init() {

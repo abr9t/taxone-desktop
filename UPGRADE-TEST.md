@@ -1281,3 +1281,78 @@ released: its build failed, and the release-tag ruleset keeps the tag.)
       it must show the dark ring after the relaunch.
 - [ ] **Sign-in window** (Settings → Sign out): the white mark above
       "Quework Desktop", no amber "Q" tile.
+
+## 9. v1.5.0: the tray flyout (Batch DT3)
+
+Run this on a machine upgraded from v1.4.1, signed in, with "Move files to
+Uploaded" on in Settings (the default). Keep the file names made up: no
+client documents.
+
+**Opening and closing**
+
+- [ ] **Left-click the tray icon:** the flyout opens just above the taskbar,
+      centred on the icon (clamped at the screen edge), with the Quework mark,
+      your firm's address, a green "Watching for files" card, Upload files,
+      and "Version 1.5.0" at the bottom.
+- [ ] **Click the tray icon again:** it closes. Click once more: it opens.
+      It must never flash closed and open again on one click.
+- [ ] **Click anywhere else, or press Esc:** it closes.
+- [ ] **Right-click the tray icon:** the plain menu, with "Version 1.5.0" under
+      "Quework Desktop", Open Quework Desktop, Upload files…, Check for Updates,
+      Quit Quework Desktop.
+- [ ] **Double-click the tray icon:** File Upload opens.
+- [ ] **Taskbar on the left, top or right** (Windows 10, or a Windows 11 tweak
+      if you have one; skip if not possible): the flyout opens beside it, fully
+      on screen.
+- [ ] **Two monitors:** with the tray on the second monitor, the flyout opens
+      there.
+- [ ] **Scaling 125% and 150%** (Settings → Display): sharp text, nothing cut
+      off, the tray icon sharp.
+- [ ] **Dark mode** (Settings → Personalization → Colors → app mode Dark): the
+      flyout turns dark; the text stays readable.
+- [ ] **Keyboard:** open it, press Tab: the focus ring moves through ⋯, Open
+      folder, Upload files, Check for updates. In the ⋯ menu the arrow keys
+      move and Esc closes the menu, then the flyout.
+
+**What it shows**
+
+- [ ] **Files waiting:** with 1.5.0 already run once and signed in (the very
+      first 1.5.0 start offers nothing: it has not watched the folder before),
+      quit the app, copy `test-a.pdf` and `test-b.pdf` into the watch folder,
+      start the app. No confirm window pops up on its own; one
+      notification says "2 files are waiting in your watch folder", the tray
+      icon has an amber dot, and the flyout says "Needs your attention" with
+      "2 files waiting to be filed" and Review. Review opens the confirm window.
+- [ ] **Done:** upload `test-a.pdf`: the success screen says **Next File**.
+      Upload `test-b.pdf`: it says **Done**. Done closes the window. The amber
+      dot goes away; both files are listed under Recent uploads with the client.
+- [ ] **Quit while files wait:** drop `test-c.pdf` in the folder, leave the
+      confirm window open, then Quit from the flyout's ⋯ menu: a dialog says
+      1 file has not been uploaded yet. Cancel keeps the app running. Quit
+      anyway quits; on the next start `test-c.pdf` is offered again.
+- [ ] **Not offered again:** drop `test-d.pdf` in, press **Skip** in the
+      confirm window, quit and start the app: `test-d.pdf` is not offered.
+      Open Settings and press Save: no "files are waiting" notification and
+      nothing new in the flyout. Old files that were already in the folder
+      before 1.5.0 are never offered.
+- [ ] **Closed with X after an upload:** upload a file, then close the confirm
+      window with X instead of Done: the flyout shows no file waiting and Quit
+      asks nothing.
+- [ ] **Failed uploads:** turn off Wi-Fi, queue a file in File Upload and wait
+      until it fails (a file over 100 MB is skipped, not failed). The flyout shows "1 upload failed"
+      with the last error, Retry and Show. Show opens File Upload on the Queue
+      tab, Failed filter. Retry (back online) uploads it.
+- [ ] **Paused queue:** queue several files, press Pause in File Upload, close
+      the window. The flyout shows "Upload queue paused" with Resume, which
+      starts it again.
+- [ ] **Start with Windows:** Task Manager → Startup apps → Quework Desktop →
+      Disable. Open Settings: the box is unticked and the note says startup is
+      turned off in Task Manager. Tick it: Task Manager shows Enabled again
+      (refresh it). The flyout's ⋯ menu shows the same tick.
+- [ ] **Open debug log** in the ⋯ menu opens `debug.log`.
+- [ ] **Sign out** from the ⋯ menu: the sign-in window opens; the flyout says
+      "Not signed in" with a Sign in button and no recent uploads.
+
+The 429 wait ("Quework asked us to slow down. Resuming in N s.") is covered by
+`test/migration-queue.test.js`; it cannot be caused on demand against
+production without sending 600 uploads in a minute.

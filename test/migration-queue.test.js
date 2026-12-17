@@ -124,6 +124,59 @@ async function main() {
         ok('a retry holds the slot through the back-off and gives it back once');
     }
 
+    // ─── 429: the whole queue waits for Retry-After (Batch DT3) ─────
+
+    {
+        const sent = [];
+        let calls = 0;
+        const { q } = makeQueue({
+            files: [entry('a'), entry('b')],
+            uploadFn: async (f) => {
+                calls++;
+                sent.push([f.filename, Date.now()]);
+                if (calls === 1) {
+                    throw Object.assign(new Error('Request failed with status code 429'), {
+                        response: { status: 429, headers: { 'retry-after': '2' } },
+                    });
+                }
+                return { document_id: calls };
+            },
+        });
+        const started = Date.now();
+        q.start();
+        await wait(900);
+        assert.strictEqual(calls, 1, 'one request, then the wait');
+        assert.strictEqual(q.files[0].status, 'pending', 'the file goes back as it was');
+        assert.strictEqual(q.files[0].retries, 0, 'a 429 uses up no retry');
+        assert.match(q.files[0].error, /slow down/);
+        assert.strictEqual(q.activeUploads, 0, 'the slot is given back at once');
+        const stats = q.getStats();
+        assert.ok(stats.resumeAt > Date.now() && stats.resumeAt <= started + 3000, 'getStats says when it resumes');
+        await wait(1000);
+        assert.strictEqual(calls, 1, 'b does not start during the wait either: the limit is per user');
+        await wait(2200);
+        assert.deepStrictEqual(sent.map(x => x[0]), ['a.txt', 'a.txt', 'b.txt']);
+        assert.ok(sent[1][1] - sent[0][1] >= 2000, 'the retry came after Retry-After');
+        assert.deepStrictEqual(q.files.map(f => f.status), ['completed', 'completed']);
+        assert.strictEqual(q.getStats().resumeAt, null, 'no wait left');
+        assert.strictEqual(q.status, 'idle');
+        ok('a 429 holds the whole queue for Retry-After, costs no retry, then both files upload');
+    }
+
+    // Counterfactual for the above: a 4xx other than 429 is still a
+    // permanent failure, with no wait.
+    {
+        const { q } = makeQueue({
+            files: [entry('a')],
+            uploadFn: async () => { throw Object.assign(new Error('Request failed with status code 422'), { response: { status: 422, headers: {} } }); },
+        });
+        q.start();
+        await wait(900);
+        assert.strictEqual(q.files[0].status, 'failed');
+        assert.strictEqual(q.getStats().resumeAt, null);
+        ok('a 422 still fails the file at once, with no wait');
+    }
+
     // ─── The saved status at construction ──────────────────────────
 
     {

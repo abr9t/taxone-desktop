@@ -5,6 +5,7 @@ const path = require('path');
 const FormData = require('form-data');
 const auth = require('./auth');
 const { debugLog } = require('./debug-log');
+const { retryAfterMs, retryAfterHeader, isTooManyRequests } = require('./retry-after');
 
 // ─── The one place an API client is built ─────────────────────────
 //
@@ -88,6 +89,11 @@ function createApiClient(serverUrl, token, { timeout = 300000 } = {}) {
         if (isCertificateError(err)) {
             debugLog(`[tls] Certificate verification failed for ${host}: ${err.code}`);
             err.message = describeCertificateError(host, err.code);
+        } else if (isTooManyRequests(err)) {
+            // The upload queue waits on its own (src/migration.js); this is
+            // what the confirm window and the sign-in window show.
+            const secs = Math.ceil(retryAfterMs(retryAfterHeader(err), Date.now()) / 1000);
+            err.message = `Quework is busy right now. Try again in ${secs} seconds.`;
         }
         return Promise.reject(err);
     });

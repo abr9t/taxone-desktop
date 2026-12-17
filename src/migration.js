@@ -11,6 +11,7 @@ const path = require('path');
 const fs = require('fs');
 const Store = require('electron-store');
 const { randomUUID } = require('crypto');
+const { retryAfterMs, retryAfterHeader, isTooManyRequests } = require('./retry-after');
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100 MB — matches Laravel upload validation
 
@@ -91,6 +92,9 @@ class MigrationQueue {
         this.maxRetries = opts.maxRetries || 5;
 
         this.activeUploads = 0;
+        // Set by a 429 (Batch DT3): no upload starts before this time.
+        this._resumeAt = null;
+        this._resumeTimer = null;
         this._status = this.store.get('status', QUEUE_STATUS.IDLE);
         // A quit or crash mid-run leaves 'running' saved, and start() returns
         // early on it, so autoResume() would upload nothing and pending files
@@ -179,6 +183,7 @@ class MigrationQueue {
             uploading,
             skipped,
             queueStatus: this._status,
+            resumeAt: this._resumeAt && this._resumeAt > Date.now() ? this._resumeAt : null,
             percent: total > 0 ? Math.round(((completed + skipped) / total) * 100) : 0,
         };
     }
@@ -466,6 +471,20 @@ class MigrationQueue {
     _processNext() {
         if (this._status !== QUEUE_STATUS.RUNNING) return;
 
+        // After a 429 the whole queue waits, not just the file that got it:
+        // the limit is per firm and user, so the next file would get one too.
+        if (this._resumeAt && Date.now() < this._resumeAt) {
+            if (!this._resumeTimer) {
+                this._resumeTimer = setTimeout(() => {
+                    this._resumeTimer = null;
+                    this._processNext();
+                }, this._resumeAt - Date.now());
+            }
+            this.onProgress(this.getStats());
+            return;
+        }
+        this._resumeAt = null;
+
         const pending = this._files.filter(f => f.status === FILE_STATUS.PENDING);
 
         // Fill up to concurrency limit
@@ -560,6 +579,21 @@ class MigrationQueue {
 
             } catch (err) {
                 console.error('[upload] error details:', err.response?.status, err.response?.data, err.message);
+
+                // 429: the server's rate limit, not a fault in this file. Put
+                // it back as it was (no retry used up) and hold the queue for
+                // Retry-After. The slot is given back now; _processNext()
+                // waits.
+                if (isTooManyRequests(err)) {
+                    const resumeAt = Date.now() + retryAfterMs(retryAfterHeader(err), Date.now());
+                    this._resumeAt = Math.max(this._resumeAt || 0, resumeAt);
+                    this._updateFile(file.id, {
+                        status: FILE_STATUS.PENDING,
+                        error: 'Waiting: Quework asked us to slow down',
+                    });
+                    return;
+                }
+
                 const retries = (file.retries || 0) + 1;
                 const isRetryable = this._isRetryableError(err);
 
@@ -621,6 +655,7 @@ class MigrationQueue {
 
     _isRetryableError(err) {
         if (!err) return false;
+        if (isTooManyRequests(err)) return true;
         // Network errors, timeouts, 5xx
         if (err.code === 'ECONNRESET' || err.code === 'ECONNREFUSED' || err.code === 'ETIMEDOUT') return true;
         if (err.code === 'ENOTFOUND') return true;

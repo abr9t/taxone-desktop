@@ -3,21 +3,23 @@
 - Autostart: writes an unquoted Run value. Consider quoting it so Electron can
   parse the path back (needs care: changing the value's format on installed
   machines).
-- Watch folder ignores files that land while the app is closed (chokidar
-  ignoreInitial: true) and unconfirmed files are lost at quit (pendingFiles is
-  in-memory). Staff may believe files uploaded when they did not.
-- Migration queue: autoResume ignores a persisted paused status; history rewrites
+- Watch folder with "Move to Uploaded" OFF still ignores files that land while
+  the app is closed (1.5.0 offers them only when the setting is on, since with
+  it off every old file would be offered again). The confirm list is still
+  in memory: Quit asks first, but a Windows shutdown or a crash drops it
+  (files stay in the folder). Consider remembering offered files, or
+  persisting the list.
+- Migration queue: autoResume ignores a persisted paused status (since 1.5.0 the
+  tray flyout shows it with a Resume button, so it is no longer silent); history rewrites
   a 5,000-entry file on every update (a leftover .tmp from April suggests atomic
   writes have failed before). Consider capping/archiving history.
 - keytar fell back to the electron-store _token on at least one machine, so the
   bearer token is in plaintext in taxone-settings.json. ARCHITECTURE.md claims
   tokens are never plaintext on disk. Find out why the fallback fired.
 - Desktop consent screen lists "Scan documents" and "Print files" permissions for
-  Phase 2/3 features that do not exist yet.
+  Phase 2/3 features that do not exist yet. The page is in the web repo
+  (abr9t/taxone resources/views/desktop/authorize.blade.php): fix it there.
 - App icons (assets/) still show the TaxOne "T".
-- Settings: the Start-with-Windows checkbox reads openAtLogin, so it shows
-  checked when the entry is disabled in Task Manager (StartupApproved byte 3).
-  Reflect the enabled state, or say it is disabled elsewhere.
 - preload.js defines searchClients twice in the window.taxone bridge (identical,
   so harmless, but the second silently wins).
 - uploader.js requires form-data, which package.json does not declare; it only
@@ -96,3 +98,10 @@
 - Test-doc hygiene. UPGRADE-TEST.md checks should not be able to print PASS when a step silently
   didn’t run. The old web-request offline check passed while the machine was online (fixed in this PR
   with Test-NetConnection). Review the remaining PASS lines for the same flaw.
+- 429 back-off: the queue waits for Retry-After as a whole but keeps its
+  concurrency (1 today). If concurrency is ever raised, lower it after a 429.
+- Tray flyout follow-ups: no per-file progress bar for a single large upload;
+  the flyout is not shown on macOS-style menu bars (no mac build is made).
+- "Print to Quework": a virtual printer that drops a PDF into the watch folder.
+  Needs a printer driver or port monitor; an installer change and probably code
+  signing first.

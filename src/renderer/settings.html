@@ -138,6 +138,7 @@
             <label for="autoLaunch">Start with Windows</label>
         </div>
         <p class="info">Automatically launch Quework Desktop when you sign in to Windows</p>
+        <p class="info" id="autoLaunchDisabledNote" style="display:none;">Startup is turned off in Task Manager. Tick the box to turn it back on.</p>
     </div>
 
     <div class="actions">
@@ -157,7 +158,16 @@
         // Auto-launch toggle — saves immediately on change
         autoLaunchCheckbox.addEventListener('change', async () => {
             await window.taxone.setAutoLaunch(autoLaunchCheckbox.checked);
+            showAutoLaunch(await window.taxone.getAutoLaunch());
         });
+
+        // {on, disabledElsewhere}: on means Windows will really start the
+        // app, so an entry switched off in Task Manager shows unticked.
+        function showAutoLaunch(state) {
+            autoLaunchCheckbox.checked = !!(state && state.on);
+            document.getElementById('autoLaunchDisabledNote').style.display =
+                state && state.disabledElsewhere ? '' : 'none';
+        }
 
         function signIn() {
             window.taxone.showLogin();
@@ -174,7 +184,7 @@
             const settings = await window.taxone.getSettings();
             watchPathInput.value = settings.watchPath || '';
             moveCheckbox.checked = settings.moveAfterUpload;
-            autoLaunchCheckbox.checked = await window.taxone.getAutoLaunch();
+            showAutoLaunch(await window.taxone.getAutoLaunch());
 
             if (settings.hasToken) {
                 document.getElementById('connectedState').style.display = '';

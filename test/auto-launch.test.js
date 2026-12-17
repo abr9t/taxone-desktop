@@ -7,7 +7,7 @@
  * of inside main.js: requiring main.js would build windows and register IPC.
  */
 const assert = require('assert');
-const { reconcileAutoLaunch, AUTO_LAUNCH_ENTRY_NAME } = require('../src/auto-launch');
+const { reconcileAutoLaunch, autoLaunchState, autoLaunchSettingsFor, AUTO_LAUNCH_ENTRY_NAME } = require('../src/auto-launch');
 
 const NEW_EXE = 'C:\\Users\\x\\AppData\\Local\\Programs\\Quework Desktop\\Quework Desktop.exe';
 const OLD_EXE = 'C:\\Users\\x\\AppData\\Local\\Programs\\TaxOne Desktop\\TaxOne Desktop.exe';
@@ -149,6 +149,31 @@ function entry(overrides) {
     assert.strictEqual(run(app), 'failed', 'a registry error is contained, not thrown');
     assert.ok(app.logs.some(l => l.includes('Reconcile failed')), 'the failure is logged');
     console.log('  ok  a registry failure is logged and contained');
+    passed++;
+}
+
+// ─── What the Settings checkbox and the flyout show (Batch DT3) ───
+{
+    // The Run value exists but Task Manager switched it off: openAtLogin is
+    // true, which is what the checkbox used to read. It is not on.
+    assert.deepStrictEqual(autoLaunchState({ openAtLogin: true, launchItems: [entry({ enabled: false })] }),
+        { on: false, disabledElsewhere: true });
+    assert.deepStrictEqual(autoLaunchState({ openAtLogin: true, launchItems: [entry({ enabled: true })] }),
+        { on: true, disabledElsewhere: false });
+    assert.deepStrictEqual(autoLaunchState({ openAtLogin: false, launchItems: [] }),
+        { on: false, disabledElsewhere: false });
+    assert.deepStrictEqual(autoLaunchState({ openAtLogin: true, launchItems: [entry({ name: 'SomeOtherApp' })] }),
+        { on: false, disabledElsewhere: false }, 'another app\'s entry says nothing about ours');
+    // Off Windows there are no launchItems: openAtLogin is all there is.
+    assert.deepStrictEqual(autoLaunchState({ openAtLogin: true }), { on: true, disabledElsewhere: false });
+    assert.deepStrictEqual(autoLaunchState(null), { on: false, disabledElsewhere: false });
+    console.log('  ok  autoLaunchState: a Task-Manager-disabled entry reads as off, with the reason');
+    passed++;
+
+    assert.deepStrictEqual(autoLaunchSettingsFor(true, NEW_EXE), { openAtLogin: true, path: NEW_EXE, enabled: true },
+        'ticking the box turns a Task-Manager-disabled entry back on');
+    assert.deepStrictEqual(autoLaunchSettingsFor(false, NEW_EXE), { openAtLogin: false, path: NEW_EXE });
+    console.log('  ok  autoLaunchSettingsFor: on re-enables, off removes');
     passed++;
 }
 
