@@ -1,7 +1,9 @@
 # Line endings. The repository stores text with LF. These types are also
 # checked out with LF on every machine, whatever core.autocrlf says, so a
 # Windows checkout tests and packages the same bytes as the commit
-# (test/line-endings.test.js). Everything else is left to Git: text=auto
+# (test/line-endings.test.js). *.svg is on the list because
+# test/brand-assets.test.js pins the logo masters by sha256, and a CRLF
+# checkout changes that hash. Everything else is left to Git: text=auto
 # keeps binaries (icons, images) binary.
 * text=auto
 *.js text eol=lf
@@ -9,3 +11,4 @@
 *.md text eol=lf
 *.json text eol=lf
 *.html text eol=lf
+*.svg text eol=lf

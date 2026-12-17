@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const EOL_LF = ['js', 'yml', 'md', 'json', 'html'];
+const EOL_LF = ['js', 'yml', 'md', 'json', 'html', 'svg'];
 const RULES = ['* text=auto', ...EOL_LF.map(ext => `*.${ext} text eol=lf`)];
 // Not the project's files: installed or generated, or private to one machine.
 const SKIP = new Set(['node_modules', 'dist', '.git', '.idea', '.claude']);
