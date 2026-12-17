@@ -1262,10 +1262,11 @@ Expected: two PASS lines naming the same `Quework Desktop.exe`.
       the web switch the page uses `taxone-desktop://`; after it,
       `quework-desktop://`. Both must work on v1.3.0.
 
-## 8. v1.4.0: the new Quework icon
+## 8. v1.4.1: the new Quework icon
 
-v1.4.0 replaces the old "T" icons with the Quework mark (Batch LOGO2). Run
-this on a machine upgraded from v1.3.1.
+v1.4.1 replaces the old "T" icons with the Quework mark (Batch LOGO2). Run
+this on a machine upgraded from v1.3.1. (v1.4.0 was tagged but never
+released: its build failed, and the release-tag ruleset keeps the tag.)
 
 - [ ] **Installer and uninstaller** show the new mark (ring with an amber
       tail) in the wizard header and in Settings → Apps.
