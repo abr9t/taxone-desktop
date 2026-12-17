@@ -83,6 +83,13 @@ let startupNotice = null;
 
 // Queue of files pending confirmation — managed here, not in renderer
 const pendingFiles = [];
+// An entry stays at the head of pendingFiles after its upload until the
+// confirm window moves on (Next / Done) or closes; `uploaded` marks it so it
+// no longer counts as waiting.
+const waitingFiles = () => pendingFiles.filter(f => !f.uploaded);
+let existingOffered = false;     // files from while the app was closed: once per run
+let watchSnapshotTimer = null;
+let quitPromptOpen = false;
 
 // ─── Custom Protocol ─────────────────────────────────────────────
 
@@ -336,6 +343,7 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', () => {
+    saveWatchSnapshot();
     if (migrationQueue) {
         migrationQueue.flushSave();
     }
@@ -392,8 +400,11 @@ function toggleFlyout() {
                 html: path.join(__dirname, 'renderer', 'flyout.html'),
             });
         }
-        if (!flyout.isVisible()) flyoutOpenCount++;
-        if (flyout.toggle() === 'shown') flyout.send('flyout:state', currentTrayState());
+        const result = flyout.toggle();
+        if (result === 'shown') {
+            flyoutOpenCount++;
+            flyout.send('flyout:state', currentTrayState());
+        }
     } catch (err) {
         // The right-click menu still works; say so rather than do nothing.
         debugLog(`[tray] Flyout failed: ${err.message}`);
@@ -433,7 +444,7 @@ function currentTrayState() {
         serverHost: trayStatus === 'disconnected' ? null : serverHost(),
         connection: trayStatus,
         watchPath: watcher.getWatchPath(),
-        waitingConfirm: pendingFiles.length,
+        waitingConfirm: waitingFiles().length,
         directUploads,
         queue: stats,
         update: updates ? { downloadedVersion: updates.downloadedVersion, checking: updates.checking } : null,
@@ -455,7 +466,7 @@ function updateTrayMenu(status) {
 function refreshTray() {
     try {
         const state = currentTrayState();
-        trayMenu = Menu.buildFromTemplate(nativeMenuTemplate(state, trayActions));
+        trayMenu = Menu.buildFromTemplate(nativeMenuTemplate(state, trayMenuActions));
         if (tray) {
             tray.setToolTip(trayTooltip(state));
             if (state.attention !== trayAlert) {
@@ -494,11 +505,13 @@ async function signOut() {
 // Quitting drops the files waiting in the confirm window (they are only in
 // memory), so ask first. The files themselves stay in the folder.
 async function quitApp() {
-    if (pendingFiles.length === 0) {
+    const n = waitingFiles().length;
+    if (n === 0) {
         app.quit();
         return;
     }
-    const n = pendingFiles.length;
+    if (quitPromptOpen) return;
+    quitPromptOpen = true;
     const offeredAgain = watcher.getMoveAfterUpload();
     const { response } = await dialog.showMessageBox({
         type: 'warning',
@@ -511,7 +524,7 @@ async function quitApp() {
             ? 'They stay in your watch folder, and Quework Desktop offers them again the next time it starts.'
             : 'They stay in your watch folder, but Quework Desktop will not ask about them again. '
                 + 'Upload them from File Upload, or turn on "Move files to Uploaded" in Settings.',
-    });
+    }).finally(() => { quitPromptOpen = false; });
     if (response === 1) app.quit();
 }
 
@@ -543,6 +556,17 @@ const trayActions = {
     'quit': () => quitApp(),
 };
 
+// Some actions are async (sign out, quit): their failures go to the debug
+// log rather than become unhandled rejections.
+function runTrayAction(name) {
+    try {
+        Promise.resolve(trayActions[name]()).catch(err => debugLog(`[tray] ${name} failed: ${err.message}`));
+    } catch (err) {
+        debugLog(`[tray] ${name} failed: ${err.message}`);
+    }
+}
+const trayMenuActions = Object.fromEntries(Object.keys(trayActions).map(name => [name, () => runTrayAction(name)]));
+
 // The flyout's page, and only it, may call these.
 ipcMain.handle('flyout:get-state', (event) => {
     if (!flyout || !flyout.isOwnSender(event.sender)) return null;
@@ -564,7 +588,7 @@ ipcMain.handle('flyout:action', (event, name) => {
         flyout.hide();
     }
     try {
-        trayActions[name]();
+        runTrayAction(name);
     } catch (err) {
         debugLog(`[tray] Action ${name} failed: ${err.message}`);
     }
@@ -615,7 +639,7 @@ function loadUpdates(version, firstLaunchOfVersion) {
             updater: autoUpdater,
             getRestartState: () => ({
                 queue: migrationQueue,
-                unconfirmedFiles: pendingFiles.length,
+                unconfirmedFiles: waitingFiles().length,
                 directUploads,
             }),
             onChange: () => { if (tray) refreshTray(); },
@@ -757,7 +781,20 @@ function showConfirmUpload() {
         });
     });
 
-    confirmWindow.on('closed', () => { confirmWindow = null; });
+    confirmWindow.on('closed', () => {
+        confirmWindow = null;
+        dropUploadedEntries();
+    });
+}
+
+// Closing the confirm window after an upload (X instead of Next / Done)
+// leaves that file at the head of the list: it is filed, so let it go.
+function dropUploadedEntries() {
+    const before = pendingFiles.length;
+    for (let i = pendingFiles.length - 1; i >= 0; i--) {
+        if (pendingFiles[i].uploaded) pendingFiles.splice(i, 1);
+    }
+    if (pendingFiles.length !== before) refreshTray();
 }
 
 function showMigrationTool({ showFailed = false } = {}) {
@@ -809,13 +846,25 @@ function showMigrationTool({ showFailed = false } = {}) {
 // existing: the file was already in the folder when watching started (it
 // landed while the app was closed). Those wait quietly; startWatching()
 // says how many once the scan is done, rather than a window per file.
+// Returns false when the file is already waiting.
 function enqueueFile(fileInfo, { existing = false } = {}) {
-    // A restarted watcher (Settings > Save) reports the folder again.
-    if (pendingFiles.some(f => f.filePath === fileInfo.filePath)) return;
+    // A file already waiting is not listed twice. One that was just uploaded
+    // does not count: a scanner that reuses its file name may write the next
+    // page to the same path.
+    if (pendingFiles.some(f => f.filePath === fileInfo.filePath && !f.uploaded)) return false;
     pendingFiles.push(fileInfo);
     console.log(`[queue] Added: ${fileInfo.fileName} (${pendingFiles.length} pending)`);
     updateTrayMenu('watching');
-    if (!existing) showConfirmUpload();
+    if (!existing) {
+        showConfirmUpload();
+    } else if (confirmWindow && !confirmWindow.isDestroyed()) {
+        // Quietly, but an open confirm window must know there is more ("Done").
+        confirmWindow.webContents.send('queue-updated', {
+            total: pendingFiles.length,
+            current: pendingFiles[0],
+        });
+    }
+    return true;
 }
 
 function initMigrationQueue() {
@@ -885,21 +934,39 @@ function startWatching() {
         return;
     }
 
-    // With "Move to Uploaded" on, a file still outside Uploaded/ and
-    // Cancelled/ was never filed, so files that landed while the app was
-    // closed are offered too. With it off, every old file would be offered
-    // at every start: only new ones are.
-    const includeExisting = watcher.getMoveAfterUpload();
-    watcher.start((fileInfo, meta) => {
-        enqueueFile(fileInfo, meta);
-    }, {
+    // Files that landed while the app was closed are offered once per run
+    // (the first watch after launch, which may follow a sign-in), and only
+    // with "Move to Uploaded" on: see watcher.arrivedWhileClosed(). A
+    // Settings > Save restart never offers old files again.
+    const includeExisting = !existingOffered && watcher.getMoveAfterUpload();
+    existingOffered = true;
+    const snapshot = includeExisting ? watcher.loadWatchSnapshot() : null;
+    watcher.start((fileInfo, meta) => enqueueFile(fileInfo, meta), {
         includeExisting,
+        offerExisting: snapshot ? (filePath, stats) => watcher.arrivedWhileClosed(filePath, stats, snapshot) : null,
         onReady: (existingCount) => {
+            saveWatchSnapshot();
             if (existingCount > 0) notifyExistingFiles(existingCount);
         },
     });
 
+    if (!watchSnapshotTimer) {
+        watchSnapshotTimer = setInterval(saveWatchSnapshot, 5 * 60 * 1000);
+        if (watchSnapshotTimer.unref) watchSnapshotTimer.unref();
+    }
+
     updateTrayMenu('watching');
+}
+
+// What the next start compares against. Only while watching: a signed-out
+// run must not move "seen" past files it never looked at. Never throws.
+function saveWatchSnapshot() {
+    if (!existingOffered || trayStatus === 'disconnected') return;
+    try {
+        watcher.saveWatchSnapshot(waitingFiles().map(f => f.filePath));
+    } catch (err) {
+        debugLog(`[watcher] Could not save snapshot: ${err.message}`);
+    }
 }
 
 function notifyExistingFiles(count) {
@@ -1033,6 +1100,8 @@ ipcMain.handle('upload:file', async (_, { filePath, clientId, folderPath, filena
         if (watcher.getMoveAfterUpload()) {
             watcher.moveToUploaded(filePath);
         }
+        const entry = pendingFiles.find(f => f.filePath === filePath && !f.uploaded);
+        if (entry) entry.uploaded = true;
 
         // Display only (the flyout's Recent uploads): never sent anywhere.
         recentDirect.unshift({
@@ -1054,6 +1123,7 @@ ipcMain.handle('upload:file', async (_, { filePath, clientId, folderPath, filena
         return { success: false, error: err.message };
     } finally {
         directUploads--;
+        refreshTray();
     }
 });
 

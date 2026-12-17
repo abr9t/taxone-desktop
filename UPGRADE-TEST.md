@@ -1316,8 +1316,10 @@ client documents.
 
 **What it shows**
 
-- [ ] **Files waiting:** quit the app, copy `test-a.pdf` and `test-b.pdf` into
-      the watch folder, start the app. No confirm window pops up on its own; one
+- [ ] **Files waiting:** with 1.5.0 already run once and signed in (the very
+      first 1.5.0 start offers nothing: it has not watched the folder before),
+      quit the app, copy `test-a.pdf` and `test-b.pdf` into the watch folder,
+      start the app. No confirm window pops up on its own; one
       notification says "2 files are waiting in your watch folder", the tray
       icon has an amber dot, and the flyout says "Needs your attention" with
       "2 files waiting to be filed" and Review. Review opens the confirm window.
@@ -1328,8 +1330,16 @@ client documents.
       confirm window open, then Quit from the flyout's ⋯ menu: a dialog says
       1 file has not been uploaded yet. Cancel keeps the app running. Quit
       anyway quits; on the next start `test-c.pdf` is offered again.
-- [ ] **Failed uploads:** in File Upload, queue a file over 100 MB, or turn off
-      Wi-Fi and queue a file until it fails. The flyout shows "1 upload failed"
+- [ ] **Not offered again:** drop `test-d.pdf` in, press **Skip** in the
+      confirm window, quit and start the app: `test-d.pdf` is not offered.
+      Open Settings and press Save: no "files are waiting" notification and
+      nothing new in the flyout. Old files that were already in the folder
+      before 1.5.0 are never offered.
+- [ ] **Closed with X after an upload:** upload a file, then close the confirm
+      window with X instead of Done: the flyout shows no file waiting and Quit
+      asks nothing.
+- [ ] **Failed uploads:** turn off Wi-Fi, queue a file in File Upload and wait
+      until it fails (a file over 100 MB is skipped, not failed). The flyout shows "1 upload failed"
       with the last error, Retry and Show. Show opens File Upload on the Queue
       tab, Failed filter. Retry (back online) uploads it.
 - [ ] **Paused queue:** queue several files, press Pause in File Upload, close

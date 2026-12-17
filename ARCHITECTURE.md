@@ -260,7 +260,7 @@ The tray flyout exposes `window.quework` (four calls: `getState`, `onState`, `ac
 **`src/watcher.js`**
 
 - chokidar monitors configurable watch path (default for new installs: `~/QueworkWatch/`; installs upgraded from v1.1.5 keep `~/TaxoneWatch/` — see [Legacy watch folder migration](#legacy-watch-folder-migration))
-- `ignoreInitial` is off only when "Move to Uploaded" is on (`start(onFile, { includeExisting, onReady })`): then a file still outside `Uploaded/` and `Cancelled/` was never filed, so files that landed while the app was closed are reported too, marked `existing`, and `onReady(count)` fires after the first scan. main.js queues them without opening a window per file and shows one notification ("N files are waiting in your watch folder") plus the flyout's "waiting to be filed" row. With the setting off, every old file would be offered at each start, so only new files are reported
+- Files that landed while the app was closed (Batch DT3): on the first watch of each run (which may follow a sign-in, never a Settings → Save restart), and only with "Move to Uploaded" on, `start(onFile, { includeExisting, offerExisting, onReady })` turns `ignoreInitial` off and `alwaysStat` on, and `offerExisting` keeps only the files `arrivedWhileClosed()` accepts: a file listed as still waiting at the last snapshot, or one whose later of creation and modified time is after the snapshot's "seen" time (a Windows copy keeps the modified time but gets a new creation time). The snapshot (`watchSeen` + `leftWaiting`, keyed to the watch path) is saved after the first scan, every 5 minutes while signed in, and at quit, so a skipped file, a file uploaded while the setting was off, and anything in a folder this install has not watched before are never offered. The first 1.5.0 start offers nothing. Those files are queued with no window per file; one notification counts the files actually added ("N files are waiting in your watch folder"), and an open confirm window gets `queue-updated`. The first scan does not wait for `awaitWriteFinish` (chokidar applies it only after `ready`), which is harmless here: nothing uploads until the person confirms
 - `awaitWriteFinish: { stabilityThreshold: 1500, pollInterval: 200 }`, `depth: 5`
 - Ignores: hidden files (regex), `.tmp`, `.crdownload`, `~` suffix
 - `parseFileInfo()` also skips files in `Uploaded/` and `Cancelled/` subfolders (at any depth, case-insensitive, backslash-safe)
@@ -270,7 +270,7 @@ The tray flyout exposes `window.quework` (four calls: `getState`, `onState`, `ac
 
 ### Confirm Upload Flow
 
-- File queue managed in main process (`pendingFiles[]` array, not persisted; a file already in it is not added twice). Quit from the tray asks first while it holds files; the files stay in the folder
+- File queue managed in main process (`pendingFiles[]` array; a file already waiting in it is not added twice). A successful confirm-window upload marks its entry `uploaded`: it stays at the head until Next / Done (or is dropped when the window closes) but no longer counts as waiting for the tray, the Quit warning or the update-restart check, and a new file at the same path (a scanner reusing a name) is queued. Quit from the tray asks first while it holds files; the files stay in the folder
 - The success screen's button says **Done** on the last file and **Next File** otherwise
 - One file at a time — confirm window shows current file, "Skip" or "Upload"
 - File rename (editable filename stem, extension preserved), client search (debounced 250ms), navigable folder browser

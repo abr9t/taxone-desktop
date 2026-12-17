@@ -35,7 +35,7 @@ function freshSeen() {
     return {
         windows: [], queues: 0, autoResumes: 0, watchStarts: 0, intervals: [], notifications: [], updateChecks: 0,
         menu: null, dialogs: [], installs: [], onFile: null, protocols: [], errorBoxes: [],
-        order: [], quits: 0, tray: null, loginItemWrites: [], watchOpts: null,
+        order: [], quits: 0, tray: null, loginItemWrites: [], watchOpts: null, snapshots: [],
     };
 }
 
@@ -62,7 +62,8 @@ const electron = {
             seen.windows.push(this);
         }
         loadFile(f) { this.file = path.basename(f); }
-        on() {} setMenuBarVisibility() {} focus() {} close() {}
+        on(ev, fn) { (this.listeners = this.listeners || {})[ev] = fn; } setMenuBarVisibility() {} focus() {}
+        close() { if (this.listeners && this.listeners.closed) this.listeners.closed(); }
         setBounds(b) { this.bounds = b; } show() { this.visible = true; } hide() { this.visible = false; }
         isVisible() { return this.visible; }
         isDestroyed() { return false; }
@@ -96,6 +97,9 @@ const watcherStub = {
     start: (cb, opts) => { seen.watchStarts++; seen.onFile = cb; seen.watchOpts = opts || null; },
     stop() {}, getMoveAfterUpload: () => moveAfterUpload,
     setWatchPath() {}, setMoveAfterUpload() {}, moveToUploaded() {}, moveToCancelled() {},
+    saveWatchSnapshot: paths => { seen.snapshots.push(paths); },
+    loadWatchSnapshot: () => ({ seenAt: 1000, leftWaiting: [] }),
+    arrivedWhileClosed: () => true,
 };
 let queueStats = {};
 let moveAfterUpload = false;
@@ -558,13 +562,16 @@ async function main() {
         await launch({ serverUrl: NEW, token: 'tok', move: true });
         assert.strictEqual(seen.watchOpts.includeExisting, true, 'with Move to Uploaded on, files already there are offered');
 
-        // Existing files wait quietly: no confirm window per file, and a
-        // second scan (Settings > Save) does not add them twice.
+        assert.strictEqual(typeof seen.watchOpts.offerExisting, 'function', 'filtered by the last snapshot');
+
+        // Existing files wait quietly: no confirm window per file, and the
+        // same file is not added twice.
         const info = { fileName: 'a.pdf', filePath: 'C:/fake/QueworkWatch/a.pdf' };
-        seen.onFile(info, { existing: true });
-        seen.onFile(info, { existing: true });
+        assert.strictEqual(seen.onFile(info, { existing: true }), true);
+        assert.strictEqual(seen.onFile(info, { existing: true }), false, 'a file already waiting is not taken again');
         assert.strictEqual(seen.windows.filter(w => w.file === 'confirm-upload.html').length, 0);
         seen.watchOpts.onReady(1);
+        assert.deepStrictEqual(seen.snapshots.pop(), ['C:/fake/QueworkWatch/a.pdf'], 'the snapshot is saved after the first scan');
         assert.ok(seen.notifications.some(n => /1 file is waiting in your watch folder/.test(n.body)), 'one notification says how many');
         assert.ok(seen.menu.some(i => i.label === '1 file waiting to be filed: Review…'), 'and the tray has it once');
         assert.match(seen.tray.tooltip, /Needs your attention/);
@@ -581,9 +588,40 @@ async function main() {
         seen.menu.find(i => i.label === '1 file waiting to be filed: Review…').click();
         assert.strictEqual(seen.windows.filter(w => w.file === 'confirm-upload.html').length, 1);
 
-        // A new file (not existing) opens the confirm window as before.
         await handlers['queue:next']();
         ok('files from while closed wait quietly with one notification; Quit asks while files wait');
+
+        // Settings > Save restarts the watcher: old files are not offered again.
+        await handlers['settings:save']({}, { watchPath: 'C:/fake/QueworkWatch', moveAfterUpload: true });
+        assert.strictEqual(seen.watchOpts.includeExisting, false, 'only the first watch of a run looks at old files');
+        ok('a Settings > Save restart never offers old files again');
+    }
+    {
+        // Uploaded but not moved on (closed with X, or "Uploaded!" still showing).
+        await launch({ serverUrl: NEW, token: 'tok', move: true });
+        const uploader = require(path.join(SRC, 'uploader.js'));
+        uploader.uploadFile = async (fp, clientId, folderPath, filename) => ({ filename });
+        const scan = { fileName: 'Scan.pdf', filePath: 'C:/fake/QueworkWatch/Scan.pdf' };
+        seen.onFile({ ...scan }, { existing: false });
+        const cw = seen.windows.find(w => w.file === 'confirm-upload.html');
+        assert.ok(cw, 'a new file opens the confirm window');
+        const res = await handlers['upload:file']({}, { filePath: scan.filePath, clientId: 1, folderPath: '', filename: 'Scan.pdf', clientName: 'Sample Client' });
+        assert.strictEqual(res.success, true);
+        assert.strictEqual(seen.menu.some(i => /waiting to be filed/.test(i.label)), false, 'an uploaded file is not waiting');
+        seen.menu.find(i => i.label === 'Quit Quework Desktop').click();
+        await tick();
+        assert.deepStrictEqual(seen.dialogs, [], 'and Quit does not ask about it');
+        assert.strictEqual(seen.quits, 1);
+
+        // The scanner reuses the name: the next page at the same path is offered.
+        assert.strictEqual(seen.onFile({ ...scan }, { existing: false }), true, 'same path after an upload is a new file');
+        assert.ok(seen.menu.some(i => i.label === '1 file waiting to be filed: Review…'));
+        assert.strictEqual(cw.sent.at(-1)[1].total, 2, 'the open window hears about it');
+
+        // Closing the window drops the uploaded entry, keeps the new one.
+        cw.close();
+        assert.deepStrictEqual(await handlers['queue:state'](), { total: 1, current: scan }, 'the new page, not marked uploaded');
+        ok('an uploaded file stops counting as waiting; the same path arriving again is offered; closing drops it');
     }
     {
         await launch({ serverUrl: NEW, token: 'tok' });

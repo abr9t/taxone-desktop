@@ -78,7 +78,9 @@ function buildTrayState(input) {
         });
     }
 
-    if (q && q.failed > 0) {
+    // Signed out, the queue can do nothing but fail again: the status says
+    // "Sign in" and its rows wait until then.
+    if (signedIn && q && q.failed > 0) {
         rows.push({
             id: 'failed',
             text: `${plural(q.failed, 'upload', 'uploads')} failed`,
@@ -92,7 +94,7 @@ function buildTrayState(input) {
     }
 
     const waitingInQueue = q ? q.pending + q.uploading : 0;
-    if (q && waitingInQueue > 0) {
+    if (signedIn && q && waitingInQueue > 0) {
         const done = q.completed + q.skipped;
         const throttled = q.resumeAt && q.resumeAt > now;
         if (q.queueStatus === 'paused') {

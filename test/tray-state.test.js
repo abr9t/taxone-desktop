@@ -91,6 +91,12 @@ const ids = s => s.rows.map(r => r.id);
     assert.deepStrictEqual(ids(out), [], 'no "waiting" row when nothing can upload them');
     assert.deepStrictEqual(out.recent, [], 'no recent uploads shown signed out');
 
+    const outQueue = buildTrayState(base({ connection: 'disconnected', queue: stats({ total: 5, failed: 1, pending: 3, queueStatus: 'paused' }) }));
+    assert.deepStrictEqual(ids(outQueue), [], 'no failed or paused rows either: Retry or Resume would only fail again');
+    assert.strictEqual(outQueue.attention, false, 'and no amber dot');
+    assert.deepStrictEqual(ids(buildTrayState(base({ queue: stats({ total: 5, failed: 1, pending: 3, queueStatus: 'paused' }) }))), ['failed', 'paused'],
+        'signed in, the same queue shows both');
+
     const err = buildTrayState(base({ connection: 'error' }));
     assert.strictEqual(err.status.kind, 'error');
     ok('signed out hides rows and recent uploads; a connection error says so');
