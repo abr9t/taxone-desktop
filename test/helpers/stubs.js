@@ -9,7 +9,7 @@
  */
 const Module = require('module');
 
-function installStubs({ isPackaged = true, keytar = false, axios = null, electron: electronOverride = null, modules = {} } = {}) {
+function installStubs({ isPackaged = true, keytar = false, safeStorage = null, axios = null, electron: electronOverride = null, modules = {} } = {}) {
     const store = new Map();
     class MockStore {
         get(key, def) { return store.has(key) ? store.get(key) : def; }
@@ -31,6 +31,7 @@ function installStubs({ isPackaged = true, keytar = false, axios = null, electro
             isPackaged,
             getPath: () => 'C:/Users/test/AppData/Roaming/TaxOne Desktop',
         },
+        ...(safeStorage ? { safeStorage } : {}),
     };
 
     const origLoad = Module._load;
@@ -86,4 +87,25 @@ function recordingAxios() {
     };
 }
 
-module.exports = { installStubs, recordingAxios };
+/**
+ * Electron's asynchronous safeStorage, reversible and recognisable. Set
+ * control.available to false for a PC that cannot encrypt.
+ */
+function fakeSafeStorage() {
+    const control = { available: true };
+    return {
+        control,
+        module: {
+            isAsyncEncryptionAvailable: async () => control.available,
+            getSelectedStorageBackend: () => 'gnome_libsecret',
+            encryptStringAsync: async text => Buffer.from(`sealed:${Buffer.from(text).toString('hex')}`),
+            decryptStringAsync: async (buf) => {
+                const text = buf.toString();
+                if (!text.startsWith('sealed:')) throw new Error('not encrypted by us');
+                return { shouldReEncrypt: false, result: Buffer.from(text.slice(7), 'hex').toString() };
+            },
+        },
+    };
+}
+
+module.exports = { installStubs, recordingAxios, fakeSafeStorage };

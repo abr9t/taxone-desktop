@@ -38,7 +38,7 @@ QueworkWatch/
 - **Electron** — system tray app, stays running in background
 - **chokidar** — watches folder for new files (ignores temp files, partial downloads)
 - **axios** — uploads to Quework API via Sanctum token auth
-- **keytar** — stores API token in OS keychain (falls back to electron-store)
+- **keytar** — stores API token in OS keychain (falls back to an encrypted copy in the settings file)
 - **electron-updater** — background updates from GitHub Releases; installs on quit or from the tray
 
 ## Laravel API Endpoints

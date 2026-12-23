@@ -45,6 +45,7 @@ const { PROTOCOL_SCHEMES, findProtocolUrl, isProtocolUrl } = require('./protocol
 const { trayIconFile, isTaskbarLight } = require('./tray-icon');
 const { buildTrayState, nativeMenuTemplate, trayTooltip } = require('./tray-state');
 const { createFlyout } = require('./flyout');
+const { createSignInRequests, cleanFirmName } = require('./sign-in-request');
 const Store = require('electron-store');
 const appStore = new Store();
 
@@ -76,10 +77,18 @@ let trayRefreshTimer = null;
 // queue keeps its own history). Names only, newest first, capped.
 const recentDirect = [];
 
-// Why the sign-in window was opened at startup, when there is something to
-// say — e.g. a stored host was rejected and cleared. Shown by login.html;
-// cleared by the next successful sign-in.
+// Why the sign-in window was opened, when there is something to say — e.g. a
+// stored host was rejected and cleared. Shown by login.html; cleared by the
+// next successful sign-in.
 let startupNotice = null;
+
+// The address a connect link asked for, { url, notice }: shown in the sign-in
+// window, never stored. Gone once that window closes.
+let signInPrefill = null;
+// Signed in and running. A stored token alone does not say so: the server may
+// have stopped accepting it.
+let connected = false;
+const signInRequests = createSignInRequests();
 
 // Queue of files pending confirmation — managed here, not in renderer
 const pendingFiles = [];
@@ -119,43 +128,92 @@ app.on('second-instance', (event, commandLine) => {
     }
 });
 
-// A protocol link is attacker-supplyable, and even a well-formed Quework URL
-// points at some other firm's server. Re-pointing an install that is already
-// paired would send the next upload — and the bearer token behind it — to
-// whoever sent the link, so ask first.
-async function confirmHostChange(nextUrl) {
-    const current = auth.getServerUrl();
-    if (!current || current === nextUrl) return true;
+const NOT_REMEMBERED = 'Signed in, but this PC could not save your sign-in safely. '
+    + 'Quework Desktop will ask you to sign in again after a restart.';
 
+// Every sign-in ends here before anything is stored: the token, and the files
+// uploaded with it, go to the server named in this dialog.
+async function confirmConnection(serverUrl, firmName = '') {
+    const current = auth.getServerUrl();
     const { response } = await dialog.showMessageBox({
-        type: 'warning',
-        buttons: ['Cancel', 'Change server'],
-        defaultId: 0,
+        type: 'question',
+        buttons: ['Cancel', 'Connect'],
+        // Changing firms takes a deliberate click.
+        defaultId: current && current !== serverUrl ? 0 : 1,
         cancelId: 0,
-        title: 'Change Quework server?',
-        message: 'This link wants to point Quework Desktop at a different server.',
-        detail: `Currently connected to:\n${current}\n\n`
-            + `The link asks for:\n${nextUrl}\n\n`
-            + "Only continue if you started this from your own firm's Quework site.",
+        title: 'Connect Quework Desktop',
+        message: firmName ? `Connect to ${firmName}?` : 'Connect to this Quework address?',
+        detail: `Address: ${new URL(serverUrl).host}\n`
+            + (current && current !== serverUrl ? `Now connected to: ${current.replace(/^https?:\/\//, '')}\n` : '')
+            + '\nFiles you upload from this PC will go to this firm.',
     });
     return response === 1;
 }
 
-// Returns the canonical URL that was stored, or null if the link was
-// rejected or the user declined. Every protocol-borne URL goes through here.
-async function applyServerUrlFromLink(rawUrl) {
-    const result = auth.validateServerUrl(rawUrl);
-    if (!result.ok) {
-        debugLog(`[protocol] Rejected server URL: ${result.error}`);
-        dialog.showErrorBox('Quework Desktop', `This link was ignored.\n\n${result.error}`);
-        return null;
+// After the user confirmed. When the server changes, the old address goes
+// first and the new one is written last: whatever interrupts this, a token is
+// never stored beside another server's address, and with no address the app
+// sends nothing. If the address cannot be removed, nothing has changed.
+async function completeSignIn(serverUrl, token) {
+    const changing = auth.getServerUrl() !== serverUrl;
+    if (changing) auth.forgetServerUrl();
+    let remembered;
+    try {
+        ({ remembered } = await auth.saveToken(token));
+        auth.saveServerUrl(serverUrl);
+    } catch (err) {
+        if (changing) {
+            await auth.clearToken().catch(e => debugLog(`[auth] Could not clear the token: ${e.message}`));
+            if (connected) endSession();
+        }
+        throw err;
     }
-    if (!(await confirmHostChange(result.url))) {
-        debugLog('[protocol] Server change declined by the user');
-        return null;
+    uploader.configure(serverUrl, token);
+    startupNotice = null;
+    signInPrefill = null;
+    signInRequests.clear();
+    connected = true;
+
+    startWatching();
+    initMigrationQueue();
+    return { remembered };
+}
+
+function ignoredLink(reason, message) {
+    debugLog(`[protocol] Link ignored: ${reason}`);
+    dialog.showErrorBox('Quework Desktop', `This link was ignored.\n\n${message}`);
+}
+
+// quework-desktop://connect[?url=X]: opens the app. The address only fills in
+// the sign-in window; it is stored by a completed sign-in, never by a link.
+async function handleConnectLink(parsed) {
+    const rawServerUrl = parsed.searchParams.get('url');
+    let asked = null;
+    if (rawServerUrl) {
+        const result = auth.validateServerUrl(rawServerUrl);
+        if (!result.ok) {
+            ignoredLink(result.error, result.error);
+            return;
+        }
+        asked = result.url;
     }
-    auth.saveServerUrl(result.url);
-    return result.url;
+
+    const current = auth.getServerUrl();
+    if (connected && (!asked || asked === current)) {
+        showMigrationTool();
+        return;
+    }
+
+    if (asked) {
+        signInPrefill = {
+            url: asked,
+            notice: connected
+                ? `Quework Desktop is connected to ${new URL(current).host}. `
+                    + `To switch to ${new URL(asked).host}, sign in below. Otherwise close this window.`
+                : null,
+        };
+    }
+    showLogin({ refresh: !!asked });
 }
 
 async function handleAuthUrl(url) {
@@ -170,45 +228,45 @@ async function handleAuthUrl(url) {
         const parsed = new URL(url);
 
         if (parsed.hostname === 'connect') {
-            const rawServerUrl = parsed.searchParams.get('url');
-            if (rawServerUrl && !(await applyServerUrlFromLink(rawServerUrl))) {
-                return;
-            }
-            const token = await auth.getToken();
-            if (token) {
-                // Already signed in — just open File Upload
-                showMigrationTool();
-            } else {
-                showLogin();
-                if (loginWindow && !loginWindow.isDestroyed()) {
-                    loginWindow.focus();
-                }
-            }
+            await handleConnectLink(parsed);
             return;
         }
 
-        // Default: auth handler (quework-desktop://auth?token=X&url=Y, or
-        // the same under taxone-desktop://)
+        // Default: the end of a browser sign-in
+        // (quework-desktop://auth?token=X&url=Y&state=Z&firm=N, or the same
+        // under taxone-desktop://)
         const token = parsed.searchParams.get('token');
         const rawServerUrl = parsed.searchParams.get('url');
 
         if (!token || !rawServerUrl) return;
 
-        // Host first: a token that arrived alongside a rejected host has no
-        // business being persisted.
-        const serverUrl = await applyServerUrlFromLink(rawServerUrl);
-        if (!serverUrl) return;
+        const result = auth.validateServerUrl(rawServerUrl);
+        if (!result.ok) {
+            ignoredLink(result.error, result.error);
+            return;
+        }
 
-        await auth.saveToken(token);
-        uploader.configure(serverUrl, token);
-        startupNotice = null;
+        // Only the answer to a sign-in this app started: see
+        // src/sign-in-request.js.
+        const match = signInRequests.use(parsed.searchParams.get('state'), result.url);
+        if (!match.ok) {
+            ignoredLink(`no matching sign-in (${match.reason})`,
+                'It does not match a sign-in started in Quework Desktop in the last 15 minutes. '
+                + 'To sign in, open Quework Desktop and choose "Sign in with Browser".');
+            return;
+        }
+
+        if (!(await confirmConnection(result.url, cleanFirmName(parsed.searchParams.get('firm'))))) {
+            debugLog('[protocol] Sign-in declined by the user');
+            return;
+        }
+
+        const { remembered } = await completeSignIn(result.url, token);
 
         if (loginWindow && !loginWindow.isDestroyed()) {
             loginWindow.close();
         }
 
-        startWatching();
-        initMigrationQueue();
         showMigrationTool();
 
         if (migrationWindow && !migrationWindow.isDestroyed()) {
@@ -217,10 +275,11 @@ async function handleAuthUrl(url) {
 
         new Notification({
             title: 'Quework Desktop',
-            body: 'Successfully signed in.',
+            body: remembered ? 'Successfully signed in.' : NOT_REMEMBERED,
         }).show();
     } catch (err) {
-        console.error('Auth URL handling failed:', err);
+        debugLog(`[protocol] Sign-in failed: ${err.message}`);
+        dialog.showErrorBox('Quework Desktop', `Could not finish signing in.\n\n${err.message}`);
     }
 }
 
@@ -301,13 +360,17 @@ app.whenReady().then(async () => {
                 + 'Nothing was removed. Restart the app to try again, or sign in below.',
         };
     }
+    // The tray allows a sign-in while the check waits for the network. That
+    // sign-in is newer than this answer and has started everything itself.
+    if (connected) return;
+
     if (decision.action === 'login') {
         startupNotice = decision.notice || null;
         showLogin();
         return;
     }
 
-    const { serverUrl, token, status } = decision;
+    const { serverUrl, token, status, remembered } = decision;
     // 'ok', 'network_error' or 'tls_error' — proceed with cached credentials.
     // configure() validates the host again and throws rather than build a
     // client for a bad one; that must not take whenReady down.
@@ -318,9 +381,14 @@ app.whenReady().then(async () => {
         showLogin();
         return;
     }
+    connected = true;
     startWatching();
     initMigrationQueue();
     showMigrationTool();
+
+    if (remembered === false) {
+        new Notification({ title: 'Quework Desktop', body: NOT_REMEMBERED }).show();
+    }
 
     // The token may be fine, so this is not a reason to sign out — but
     // nothing will upload, and the user should hear why now rather than from
@@ -491,18 +559,28 @@ function refreshTraySoon() {
 }
 
 async function signOut() {
+    connected = false;
     watcher.stop();
+    await auth.clearToken();
+    endSession();
+}
+
+// Everything but the stored token, which the caller has dealt with.
+function endSession() {
+    connected = false;
+    watcher.stop();
+    uploader.reset();
+    if (signInPrefill) signInPrefill.notice = null;
     // Files may land while signed out, and "seen" does not move then: the
     // first watch after the next sign-in compares the folder with it again.
     existingOffered = false;
-    await auth.clearToken();
     updateTrayMenu('disconnected');
 
     if (migrationWindow && !migrationWindow.isDestroyed()) {
         migrationWindow.webContents.send('migration:auth-changed', false);
     }
 
-    showLogin();
+    showLogin({ refresh: true });
 }
 
 // Quitting drops the files waiting in the confirm window (they are only in
@@ -740,13 +818,18 @@ function createWindow(htmlFile, opts = {}) {
     return win;
 }
 
-function showLogin() {
+// refresh: an open sign-in window starts over with the current address.
+function showLogin({ refresh = false } = {}) {
     if (loginWindow && !loginWindow.isDestroyed()) {
+        if (refresh) loginWindow.webContents.send('sign-in-refresh');
         loginWindow.focus();
         return;
     }
     loginWindow = createWindow('login.html', { width: 420, height: 520 });
-    loginWindow.on('closed', () => { loginWindow = null; });
+    loginWindow.on('closed', () => {
+        loginWindow = null;
+        signInPrefill = null;
+    });
 }
 
 function showSettings() {
@@ -1000,19 +1083,16 @@ ipcMain.handle('auth:login', async (_, { serverUrl, token }) => {
         if (!verdict.ok) {
             return { success: false, error: verdict.error || 'Invalid token. Check your token and server URL.' };
         }
-        await auth.saveToken(token);
-        auth.saveServerUrl(canonicalUrl);
-        uploader.configure(canonicalUrl, token);
-        startupNotice = null;
-
-        startWatching();
-        initMigrationQueue();
+        if (!(await confirmConnection(canonicalUrl))) {
+            return { success: false, error: 'Not connected.' };
+        }
+        const { remembered } = await completeSignIn(canonicalUrl, token);
 
         if (migrationWindow && !migrationWindow.isDestroyed()) {
             migrationWindow.webContents.send('migration:auth-changed', true);
         }
 
-        return { success: true };
+        return { success: true, serverUrl: canonicalUrl, remembered };
     } catch (err) {
         return { success: false, error: err.message };
     }
@@ -1158,13 +1238,16 @@ ipcMain.handle('queue:state', async () => {
     };
 });
 
-// Server URL (for pre-filling login)
+// The address the sign-in window starts with.
+ipcMain.handle('auth:get-sign-in-url', async () => (signInPrefill ? signInPrefill.url : auth.getServerUrl()));
+
+// The stored server URL (the File Upload window's links)
 ipcMain.handle('get-server-url', async () => {
     return auth.getServerUrl();
 });
 
-// Why the sign-in window opened at startup, if there is a reason to show.
-ipcMain.handle('auth:get-startup-notice', async () => startupNotice);
+// Why the sign-in window opened, if there is a reason to show.
+ipcMain.handle('auth:get-startup-notice', async () => (signInPrefill && signInPrefill.notice) || startupNotice);
 
 // Browser sign-in handoff. This used to be a general "open any URL the
 // renderer asks for" channel; it has only ever had one caller, so narrow it
@@ -1173,6 +1256,6 @@ ipcMain.handle('auth:get-startup-notice', async () => startupNotice);
 ipcMain.handle('auth:open-browser-sign-in', async (_event, serverUrl) => {
     const result = auth.validateServerUrl(serverUrl);
     if (!result.ok) return { success: false, error: result.error };
-    shell.openExternal(`${result.url}/desktop/authorize`);
+    shell.openExternal(`${result.url}/desktop/authorize?state=${signInRequests.start(result.url)}`);
     return { success: true };
 });

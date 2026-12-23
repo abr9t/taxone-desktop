@@ -94,6 +94,8 @@ function createApiClient(serverUrl, token, { timeout = 300000 } = {}) {
             // what the confirm window and the sign-in window show.
             const secs = Math.ceil(retryAfterMs(retryAfterHeader(err), Date.now()) / 1000);
             err.message = `Quework is busy right now. Try again in ${secs} seconds.`;
+        } else if (err.response && err.response.status === 401) {
+            err.message = 'Your sign-in has ended. Sign out from the Quework tray icon, then sign in again.';
         }
         return Promise.reject(err);
     });
@@ -123,6 +125,11 @@ function configure(serverUrl, token) {
     apiClient = createApiClient(serverUrl, token);
 }
 
+// After a sign-out: the client in memory holds the token.
+function reset() {
+    apiClient = null;
+}
+
 // Never throws: the 30s reconnect loop and startup both call this, and a
 // rejection there has nowhere to go.
 async function verifyToken() {
@@ -142,8 +149,11 @@ async function verifyToken() {
         if (isCertificateError(err)) return 'tls_error';
         const status = err.response?.status;
         console.error('[verifyToken] failed:', status || err.code || err.message);
-        // 401/403 = token is invalid → must re-login
-        if (status === 401 || status === 403) return 'auth_error';
+        // 401: the token no longer works → must re-login
+        if (status === 401) return 'sign_in_ended';
+        // 403: the token is known but may not be used now, e.g. a firm whose
+        // subscription has ended.
+        if (status === 403) return 'refused';
         // Network/SSL/timeout = server unreachable → don't force re-login
         return 'network_error';
     }
@@ -212,5 +222,5 @@ async function uploadFile(filePath, clientId, folderPath, filename) {
 
 module.exports = {
     createApiClient, HostRejectedError, isCertificateError, describeCertificateError,
-    configure, verifyToken, verifyTokenWith, searchClients, fetchFolders, uploadFile,
+    configure, reset, verifyToken, verifyTokenWith, searchClients, fetchFolders, uploadFile,
 };

@@ -17,7 +17,7 @@ CommonJS throughout (no ESM — `electron-store` v8 requirement).
 | electron-store | ^8.2.0 | Persistent key-value storage (NOT v10+ which is ESM-only) |
 | chokidar | ^4.0.0 | File system watcher |
 | axios | 1.22.0 (exact) | HTTP client for Quework API |
-| keytar | ^7.9.0 | OS keychain for token storage (fallback: electron-store) |
+| keytar | ^7.9.0 | OS keychain for token storage (fallback: Electron `safeStorage`) |
 | xlsx | ^0.18.5 | Excel export for queue data |
 | electron-updater | 6.8.11 (exact) | Background updates from GitHub Releases — see [Releases and auto-update](#releases-and-auto-update) |
 | form-data | 4.0.7 (exact) | Multipart uploads via axios |
@@ -220,38 +220,46 @@ The tray flyout exposes `window.quework` (four calls: `getState`, `onState`, `ac
 **`src/auth.js`**
 
 - Sanctum personal access token with `desktop` ability scope
-- Token storage: OS keychain via keytar (`TaxOneDesktop` / `api-token`), falls back to `electron-store` `_token` key
-- Token always saved to both keychain and electron-store (store as fallback)
+- Token storage, in order; the token is never written to disk unencrypted:
+  1. the OS keychain via keytar (`TaxOneDesktop` / `api-token`), read back after every save;
+  2. if that fails, `_tokenEncrypted` in the settings file, encrypted by Electron's asynchronous `safeStorage`;
+  3. if that is not available either, memory: signed in until the app closes. `saveToken()` returns `{ remembered: false }` and the user is told
+- A save marks the keychain "do not read" (`_keychainTokenRevoked`) before touching it and lifts the mark when the new token is in. A file that is already locked fails there, with nothing changed
+- When the server changes, `completeSignIn()` (`main.js`) removes the stored `serverUrl` first and writes the new one last. An interrupted change leaves no address, so the next launch sends nothing and opens the sign-in window
+- A save removes every other copy. `migrateStoredToken()` runs at startup, after the host check: it moves the `_token` that versions before 1.6.0 kept in the settings file (always their newest copy, so it wins over a different keychain entry). If it cannot finish, `_token` stays readable and the next launch tries again
 - Server URL stored in `electron-store` (store name: `taxone-settings`). Every write goes through `auth.validateServerUrl()` — an allowlist, not a normalizer — see [Server URL validation](#server-url-validation). `saveServerUrl()` throws rather than storing a host that fails it
 - Token verified on app start via `GET /api/desktop/clients?search=&limit=1`
   - `'ok'` → proceed with cached credentials, open File Upload window
-  - `'auth_error'` (401/403) → show login
+  - `'sign_in_ended'` (401) → show login, saying the sign-in has ended
+  - `'refused'` (403, e.g. the firm's subscription has ended) → show login, pointing to Quework in the browser
+  - `'auth_error'` (no token to send) → show login; if a saved token could not be read (`savedSignInUnreadable()`), it says so and that nothing was removed
   - `'network_error'` → proceed anyway (offline-tolerant)
-- Tokens don't expire unless revoked from Quework Firm Settings
+- A token works until it is revoked in Quework or goes 90 days unused (the web app decides). While the app runs, a 401 reads "Your sign-in has ended. Sign out from the Quework tray icon, then sign in again."
 
 ### Login Methods
 
 **1. Browser OAuth flow (primary):**
-- User enters server URL → clicks "Sign in with Browser" → `auth:open-browser-sign-in` validates the URL, then opens `{canonicalUrl}/desktop/authorize` in the default browser via `shell.openExternal()`. The renderer never passes a full URL to be opened
-- Quework web app authenticates user, then redirects to `quework-desktop://auth?token=X&url=Y` (`taxone-desktop://auth?...` from web builds before the switch; both are handled the same way)
+- User enters server URL → clicks "Sign in with Browser" → `auth:open-browser-sign-in` validates the URL, then opens `{canonicalUrl}/desktop/authorize?state={code}` in the default browser via `shell.openExternal()`. The renderer never passes a full URL to be opened
+- Quework web app authenticates user, then redirects to `quework-desktop://auth?token=X&url=Y&state={code}&firm=N` (`taxone-desktop://auth?...` is handled the same way)
+- **The code** (`src/sign-in-request.js`) is 256 random bits, in memory only, never logged. It belongs to the server it was made for, lasts 15 minutes from the last click (clicking again for the same server keeps it, so an open tab still works), and is used once. An auth link without the matching code and server is ignored with a message, signed in or not; it does not cancel the sign-in under way. The web app must return `state` (taxone PR #743) for 1.6.0 to sign in
 - Both schemes registered via `app.setAsDefaultProtocolClient()` at every launch (with `process.execPath` arg in dev mode); see [Deep-link schemes](#deep-link-schemes)
-- `handleAuthUrl()` parses URL, saves token + server URL, configures uploader, starts watching, inits migration queue, opens File Upload window
+- "Connect to {firm}?" (`confirmConnection()`) shows the firm's name, cleaned by `cleanFirmName()`, and the address before anything is stored. Then `completeSignIn()` saves token + server URL, configures uploader, starts watching, inits migration queue, opens File Upload window
 - Sends `migration:auth-changed` event to File Upload window with `true`
 - Shows "Successfully signed in" OS notification
 
 **2. `quework-desktop://connect` handler:**
-- Web app can link to `quework-desktop://connect?url=X` (or the legacy `taxone-desktop://connect?url=X`) to pre-fill server URL. The URL goes through `applyServerUrlFromLink()` in `main.js`: validated, then — if the install is already paired with a different host — confirmed by a dialog before it is stored
-- If already signed in (token exists), opens File Upload window directly
-- If not signed in, opens login window (with server URL pre-filled)
+- Web app can link to `quework-desktop://connect?url=X` (or the legacy `taxone-desktop://connect?url=X`) to pre-fill server URL. The URL is validated and only fills in the sign-in window (`signInPrefill`, gone when the window closes); it is stored by a completed sign-in, never by the link
+- Connected (`connected` in `main.js`: resumed or signed in this run, not just a stored token), and the link names no address or the current one: opens File Upload window
+- Otherwise opens the login window with the address filled in; when signed in to another firm it says so
 
 **3. Manual token paste (fallback):**
 - Login window has expandable "Paste token manually" section (toggle animation with `max-height` transition)
-- User enters server URL + token → `uploader.verifyTokenWith()` validates (10s timeout) → save to keychain + store. It returns `{ ok, error }`; `error` carries the certificate message when the failure was a certificate, and the window shows it instead of "Invalid token"
-- On success: shows green checkmark success state, auto-closes window after 2s
+- User enters server URL + token → `uploader.verifyTokenWith()` validates (10s timeout) → the same confirmation, with the address only → save. It returns `{ ok, error }`; `error` carries the certificate message when the failure was a certificate, and the window shows it instead of "Invalid token"
+- On success: shows green checkmark success state, auto-closes window after 2s (stays open to say so when the sign-in could not be remembered)
 
-**Login window auto-fills server URL** — on init, calls `window.taxone.getServerUrl()` and populates the input field
+**Login window auto-fills server URL** — on init, calls `window.taxone.getSignInUrl()` and populates the input field
 
-**Startup notice** — on init it also calls `window.taxone.getStartupNotice()` (`auth:get-startup-notice`). When startup rejected the stored host, this returns a message naming the host and saying the user was signed out, shown in the window's error area. The next successful sign-in clears it. See [Persisted host, checked on read](#persisted-host-checked-on-read)
+**Startup notice** — on init it also calls `window.taxone.getStartupNotice()` (`auth:get-startup-notice`). When startup rejected the stored host, this returns a message naming the host and saying the user was signed out, shown in the window's error area. A sign-in the server no longer accepts, and a connect link to another firm, are explained the same way. The next successful sign-in clears it. See [Persisted host, checked on read](#persisted-host-checked-on-read)
 
 ### Auth State Propagation
 
@@ -454,7 +462,7 @@ Three-tab interface: **Import**, **Queue**, **History**.
 
 | Path | Purpose |
 |------|---------|
-| `GET` | `/desktop/authorize` | Browser sign-in page, redirects to `quework-desktop://auth?token=X&url=Y` after auth (`taxone-desktop://` before the web switch) |
+| `GET` | `/desktop/authorize` | Browser sign-in page, redirects to `quework-desktop://auth?token=X&url=Y` after auth, plus `state` and `firm` when the app sent `state` |
 
 ---
 
@@ -464,7 +472,7 @@ Three-tab interface: **Import**, **Queue**, **History**.
 
 | Channel | Direction | Purpose |
 |---------|-----------|---------|
-| `auth:login` | invoke | Verify token with server, save to keychain + store, start watching, init queue, send auth-changed |
+| `auth:login` | invoke | Verify token with server, confirm the address, save the token, start watching, init queue, send auth-changed |
 | `auth:sign-out` | invoke | Stop watcher, clear token, update tray, notify migration window, show login |
 | `settings:get` | invoke | Return `{serverUrl, watchPath, moveAfterUpload, hasToken}` |
 | `settings:save` | invoke | Save watchPath + moveAfterUpload, restart watcher |
@@ -473,8 +481,9 @@ Three-tab interface: **Import**, **Queue**, **History**.
 | `settings:set-auto-launch` | invoke | `app.setLoginItemSettings(autoLaunchSettingsFor(enabled === true, process.execPath))`: on also sets `enabled: true` (turns a Task-Manager-disabled entry back on); off removes the value |
 | `settings:browse-folder` | invoke | Native folder picker dialog |
 | `get-server-url` | invoke | Return stored server URL |
+| `auth:get-sign-in-url` | invoke | The address the sign-in window starts with: a connect link's, else the stored one |
 | `auth:get-startup-notice` | invoke | Return why startup opened the sign-in window (e.g. a rejected stored host), or `null`. Cleared by the next successful sign-in |
-| `auth:open-browser-sign-in` | invoke | Validate a server URL, then open `{canonicalUrl}/desktop/authorize` in the default browser. Returns `{success, error}` |
+| `auth:open-browser-sign-in` | invoke | Validate a server URL, then open `{canonicalUrl}/desktop/authorize?state={code}` in the default browser. Returns `{success, error}` |
 
 ### Clients & Upload (registered in `main.js`)
 
@@ -574,7 +583,8 @@ registers both, let installs update, and only then switch the web app's links.
 
 A second scheme is a second way in, not a second set of rules. Every URL in
 either scheme goes through `handleAuthUrl()`, which refuses any other scheme,
-then the same `validateServerUrl()` allowlist and host-change dialog.
+then applies the same `validateServerUrl()` allowlist, sign-in code and
+"Connect to this firm?" question.
 `test/startup-gating.test.js` runs both schemes through the real `main.js`.
 
 ### The userData pin
@@ -673,8 +683,8 @@ stderr.
 ### Server URL validation
 
 `auth.validateServerUrl()` is the single gate every `serverUrl` passes. On
-write: all three writers (the `connect` handler, the `auth` handler and
-`auth:login`). On read: once at startup (`enforcePersistedServerUrl`, below)
+write: both writers (the `auth` handler and `auth:login`), and the `connect`
+handler before it fills in the sign-in window. On read: once at startup (`enforcePersistedServerUrl`, below)
 and every time an API client is built (`uploader.createApiClient`, see
 [TLS](#tls)).
 
@@ -696,10 +706,9 @@ The rule is an allowlist:
 | any other host, scheme, or multi-label subdomain | rejected |
 
 `auth:login` validates **before** `verifyTokenWith()`, because that call sends
-the token to the host. The `auth` handler persists the host before the token, so
-a token arriving with a rejected host is never written. A link that would move an
-already-configured install to a different server raises a confirmation dialog
-first — a valid Quework URL is still some other firm's.
+the token to the host. The `auth` handler validates the host first, so a token
+arriving with a rejected host is never written. Every sign-in then asks before
+storing anything — a valid Quework URL is still some other firm's.
 
 ### Persisted host, checked on read
 
@@ -716,7 +725,7 @@ That runs `auth.enforcePersistedServerUrl()`:
 |--------------------|--------|
 | empty | nothing to do |
 | valid | kept; the canonical form is persisted if the stored string differed (so a `taxone.cpa` that survived the migration guard maps to `caputa.quework.app`). That write has its own try/catch: if it fails it is logged and startup continues with the canonical URL. A valid host never leads to `clearToken()` |
-| rejected | `serverUrl` deleted **and** `clearToken()` called, which clears the keychain entry and the electron-store `_token` fallback (the token may already have been sent to that host); logged via `debugLog` |
+| rejected | `serverUrl` deleted **and** `clearToken()` called, which clears the keychain entry and every copy in the settings file (the token may already have been sent to that host); logged via `debugLog` |
 
 On a rejected host, `resolveStartup()` returns `{ action: 'login', notice }` and
 `main.js` opens only the sign-in window, which shows the notice. Until a sign-in
@@ -734,8 +743,9 @@ The IPC handlers registered at load (search, folders, upload) still answer, but
 `getClient()` finds no host or token and sends nothing.
 
 A failed token check is not a rejection. `tls_error` and `network_error` resume
-with the host and both copies of the token kept; only `auth_error` (401/403)
-and `host_rejected` open the sign-in window.
+with the host and the token kept; only `sign_in_ended`
+(401), `refused` (403), `auth_error` (no token) and `host_rejected` open the
+sign-in window.
 
 **Stop is not delete.** Only a `validateServerUrl()` rejection removes the host
 and the token. If the check itself throws (a settings file locked for a moment,
@@ -750,9 +760,9 @@ attempted, the failure is logged as "Removal incomplete", and the user sees the
 rejection notice.
 
 **A keychain that will not let go.** `clearToken()` works in this order:
-1. Delete the `_token` fallback first: it is the plain-text copy, and the one
-   the app can always reach. This happens before the keychain is touched, so a
-   hung Credential Manager cannot leave it behind. A try/finally means the
+1. Delete the copies in the settings file first (`_token`, `_tokenEncrypted`):
+   they are the ones the app can always reach. This happens before the keychain is touched, so a
+   hung Credential Manager cannot leave them behind. A try/finally means the
    keychain is still attempted if this delete throws.
 2. Delete the keychain entry.
 3. If that throws, log it and revoke the entry: in memory for this run, and as
@@ -760,10 +770,11 @@ rejection notice.
    and log.
 
 While the entry is revoked, `getToken()` ignores the keychain and reads only
-the `_token` fallback, which step 1 deleted. A later `taxone-desktop://connect`
+the settings file, which step 1 cleared. A later `taxone-desktop://connect`
 link therefore finds the user signed out. `saveToken()` lifts the revocation
-only once a new token is in the keychain; if that write fails too, the new token
-is read from the fallback, never the revoked one.
+only once a new token is in the keychain. If that write fails, `saveToken()`
+revokes the entry itself, so the new token is read from the encrypted copy (or
+memory), never the older one in the keychain.
 
 Residual: if the keychain delete **and** the flag write both fail, the
 revocation holds only until the app restarts. After that the old keychain entry
@@ -813,8 +824,9 @@ Used by `auth.js` and `watcher.js`.
 | `serverUrl` | string | `''` | Quework server URL |
 | `watchPath` | string | `~/QueworkWatch/` | Watch folder path. Not written on first run — `getWatchPath()` falls back to the default instead of persisting it |
 | `moveAfterUpload` | boolean | `true` | Move files to Uploaded/ subfolder |
-| `_token` | string | `null` | API token (fallback when keytar unavailable) |
-| `_keychainTokenRevoked` | boolean | `undefined` | Set when `clearToken()` could not delete the keychain entry: `getToken()` then ignores the keychain. Removed by a `saveToken()` whose keychain write succeeds |
+| `_tokenEncrypted` | string | `undefined` | API token encrypted by `safeStorage`, base64. Only when the keychain did not work |
+| `_token` | string | `undefined` | Versions before 1.6.0 only; moved and deleted at the first start |
+| `_keychainTokenRevoked` | boolean | `undefined` | Set when `clearToken()` could not delete the keychain entry or `saveToken()` could not replace it: `getToken()` then ignores the keychain. Removed by a `saveToken()` whose keychain write succeeds |
 | `_hostMigratedV1` | boolean | `undefined` | Guard flag: legacy-host migration has run once |
 | `_watchPathMigratedV1` | boolean | `undefined` | Guard flag: legacy watch folder migration has run once |
 
@@ -1137,7 +1149,8 @@ For one firm and a handful of installs it is deferred; see `BACKLOG.md`.
 | Browser OAuth as primary login | Avoids users having to find and copy API tokens manually |
 | `quework-desktop://connect` protocol, `taxone-desktop://` kept as an alias | Allows web app to deep-link into desktop app for onboarding; the alias keeps old links and older web builds working |
 | Offline-tolerant startup | `network_error` or `tls_error` on token verify doesn't force re-login — cached credentials used; `tls_error` also shows a notification and the tray error state |
-| Stored host validated at startup | Rejected host and both token copies cleared before anything authenticated; nothing starts until a valid sign-in |
+| Auth links must answer a sign-in the app started | The app takes a token only when it asked for one, from the server it asked |
+| Stored host validated at startup | Rejected host and every token copy cleared before anything authenticated; nothing starts until a valid sign-in |
 | Two separate file upload mechanisms | Watch folder for day-to-day (per-file), File Upload tool for bulk imports |
 | 200-row virtualization in Queue tab | Prevents DOM thrashing with 30k+ files |
 | Import rows persisted to store | Survives window close/reopen during long import sessions |
@@ -1179,7 +1192,8 @@ taxone-desktop/
 │   ├── flyout-position.js        # Where the flyout goes: taskbar edge, clamping (pure)
 │   ├── retry-after.js            # Reading Retry-After on a 429 (pure)
 │   ├── protocol.js               # The deep-link schemes (quework-desktop, taxone-desktop) and the command-line match
-│   ├── auth.js                   # Token storage (keytar + electron-store fallback), server URL allowlist, legacy-host migration, persisted-host check, userData tripwire
+│   ├── auth.js                   # Token storage (keytar, else safeStorage, else memory), server URL allowlist, legacy-host migration, persisted-host check, userData tripwire
+│   ├── sign-in-request.js        # The one-time code of a browser sign-in; the firm name shown before connecting
 │   ├── startup.js                # resolveStartup — login-or-resume decision, stored host checked before the first request
 │   ├── reconnect.js              # One never-rejecting tick of the 30s reconnect loop
 │   ├── updater.js                # electron-updater wiring: configuration, check schedule, withdrawal, Restart to Update
@@ -1212,12 +1226,14 @@ taxone-desktop/
 │   ├── watcher-existing.test.js  # Files already in the folder reported only with includeExisting (real chokidar)
 │   ├── brand-assets.test.js      # Icons: masters pinned, sizes, opaque app icon, gap visible at 32 px, tray choice, wiring
 │   ├── dev-launcher.test.js      # Dev CA resolution; scripts/ stays outside the packaged files
-│   ├── enforce-persisted-host.test.js # Stored host checked on read; both token stores cleared; resolveStartup
+│   ├── enforce-persisted-host.test.js # Stored host checked on read; every token copy cleared; resolveStartup
 │   ├── migrate-legacy-host.test.js   # taxone.cpa -> caputa.quework.app, guard, idempotence
 │   ├── migrate-watch-path.test.js    # ~/TaxoneWatch pinning vs. fresh installs
 │   ├── reconnect.test.js         # The 30s tick never rejects and never retries for a rejected host
 │   ├── release-config.test.js    # Publish config, --publish never locally, release.yml permissions/pins/dry run
 │   ├── startup-gating.test.js    # Real main.js on a fake Electron: a rejected host starts nothing but updates; tray update items; flyout IPC, Quit with files waiting, existing files, Start with Windows
+│   ├── sign-in-request.test.js   # The code: once, 15 minutes, one server; firm-name cleaning
+│   ├── token-storage.test.js     # Keychain, encrypted, memory; moving the copy older versions left
 │   ├── tls-tripwire.test.js      # Nothing in src/, scripts/, package.json or electron-builder.yml relaxes certificate verification
 │   ├── tls-verification.test.js  # Local HTTPS server: rejection, env override, dev CA, hostname check, error naming
 │   ├── update-policy.test.js     # Each restart blocker alone; withdrawal in both directions

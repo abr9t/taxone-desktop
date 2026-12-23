@@ -518,7 +518,9 @@ if (-not (Test-Path -LiteralPath $bf)) {
       → "This link was ignored", `serverUrl` unchanged in the settings file.
 - [ ] **Host-change confirmation.** Paste:
       `taxone-desktop://connect?url=https://otherfirm.quework.app`
-      → a "Change Quework server?" dialog. **Cancel it.** `serverUrl` unchanged.
+      → up to v1.4.1: a "Change Quework server?" dialog, **Cancel it**. From
+      v1.6.0: the sign-in window opens with that address (see section 10).
+      Either way `serverUrl` is unchanged.
 - [ ] **End-to-end upload.** Drop a PDF into the watch folder, confirm it in the
       window, and verify it lands in the client's documents on
       `caputa.quework.app`. This is also the check that the released build
@@ -1256,7 +1258,9 @@ Expected: two PASS lines naming the same `Quework Desktop.exe`.
       → "This link was ignored", `serverUrl` unchanged.
 - [ ] **New scheme, host change.** Win+R:
       `quework-desktop://connect?url=https://otherfirm.quework.app`
-      → "Change Quework server?". **Cancel it.** `serverUrl` unchanged.
+      → up to v1.4.1: "Change Quework server?", **Cancel it**. From v1.6.0:
+      the sign-in window opens with that address (see section 10). Either way
+      `serverUrl` is unchanged.
 - [ ] **Browser sign-in** (Settings → Sign out first, then "Sign in with
       Browser"): the browser page hands back to the app and it signs in. Before
       the web switch the page uses `taxone-desktop://`; after it,
@@ -1356,3 +1360,55 @@ client documents.
 The 429 wait ("Quework asked us to slow down. Resuming in N s.") is covered by
 `test/migration-queue.test.js`; it cannot be caused on demand against
 production without sending 600 uploads in a minute.
+
+## 10. v1.6.0: sign-in and packages (Batch HX3)
+
+Run this on a machine upgraded from v1.4.1 (1.5.0 was never released, so run
+section 9 as well; its "Version" line now says 1.6.0). Before installing, be
+signed in, and have a small made-up PDF ready.
+
+**The upgrade keeps you signed in**
+
+- [ ] Install over 1.4.1 and start it: File Upload opens, connected to your
+      firm. No sign-in was asked.
+- [ ] Run the script below. It prints yes/no only, never the token.
+
+```powershell
+$s = Get-Content -LiteralPath "$env:APPDATA\TaxOne Desktop\taxone-settings.json" -Raw | ConvertFrom-Json
+$names = $s.PSObject.Properties.Name
+$kc = @(cmdkey /list | Select-String 'TaxOneDesktop').Count
+"in settings file:       $($names -contains '_token')"
+"encrypted copy:         $($names -contains '_tokenEncrypted')"
+"keychain entries:       $kc"
+if ($names -contains '_token') { 'FAIL' } elseif ($kc -ge 1 -or $names -contains '_tokenEncrypted') { 'PASS' } else { 'FAIL: no saved sign-in' }
+```
+
+- [ ] Quit from the tray and start again: still connected.
+
+**Signing in** (the web app must already have HX3 on production)
+
+- [ ] Sign out, then **Sign in with Browser**: after Authorize the app asks
+      "Connect to <your firm>?" with the address. Connect: File Upload opens
+      and says connected. Run the script again: PASS.
+- [ ] Sign out, Sign in with Browser again, and press **Cancel** in that
+      question: still signed out. Sign in once more and Connect.
+- [ ] Sign out, click Sign in with Browser **twice**: finishing in the first
+      tab works.
+- [ ] Sign out, click Sign in with Browser, **quit** the app and start it
+      again, then press Authorize in the browser: the app says the link was
+      ignored. Signing in from the app works.
+- [ ] Win+R: `quework-desktop://connect?url=https://otherfirm.quework.app`
+      while signed in: the sign-in window opens with that address and says
+      which firm you are connected to. Close it: File Upload still says your
+      firm.
+- [ ] **Paste token manually** with a wrong token: "Invalid token".
+
+**Packages** (new Electron and installer)
+
+- [ ] Upload the PDF from the watch folder and another from File Upload.
+- [ ] The three pickers (watch folder, Select Folder, Export) open, and
+      reopen where you last were.
+- [ ] A notification appears after an upload. Settings → Start with Windows
+      still shows the right state, and after a restart of Windows the app is in
+      the tray.
+- [ ] Settings → Apps lists one Quework Desktop, version 1.6.0.
