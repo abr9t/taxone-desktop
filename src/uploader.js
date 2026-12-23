@@ -21,7 +21,7 @@ const { retryAfterMs, retryAfterHeader, isTooManyRequests } = require('./retry-a
 //     every Node HTTPS call. Dev servers are reached by adding a trust anchor
 //     (NODE_EXTRA_CA_CERTS, set by scripts/dev.js), never by relaxing this.
 //
-// keepAlive matches the Node 20 global agent this replaces.
+// keepAlive matches the Node global agent this replaces.
 const httpsAgent = new https.Agent({ keepAlive: true, rejectUnauthorized: true });
 
 // Node's codes for a server certificate it would not accept. On a network that

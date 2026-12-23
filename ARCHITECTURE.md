@@ -13,19 +13,33 @@ CommonJS throughout (no ESM — `electron-store` v8 requirement).
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| electron | ^33.0.0 | App shell |
+| electron | 45.8.2 (exact) | App shell. Electron supports a major for about eight months; 45 until about the end of April 2027 |
 | electron-store | ^8.2.0 | Persistent key-value storage (NOT v10+ which is ESM-only) |
 | chokidar | ^4.0.0 | File system watcher |
-| axios | ^1.7.0 | HTTP client for Quework API |
+| axios | 1.22.0 (exact) | HTTP client for Quework API |
 | keytar | ^7.9.0 | OS keychain for token storage (fallback: electron-store) |
 | xlsx | ^0.18.5 | Excel export for queue data |
-| electron-updater | 6.8.9 (exact) | Background updates from GitHub Releases — see [Releases and auto-update](#releases-and-auto-update) |
-| form-data | (transitive) | Multipart uploads via axios |
-| electron-builder | ^25.0.0 | Build & packaging (dev) |
-| cross-env | ^7.0.3 | Unused since `npm run dev` moved to `scripts/dev.js`; removal tracked in `BACKLOG.md` |
+| electron-updater | 6.8.11 (exact) | Background updates from GitHub Releases — see [Releases and auto-update](#releases-and-auto-update) |
+| form-data | 4.0.7 (exact) | Multipart uploads via axios |
+| electron-builder | 26.18.1 (exact) | Build & packaging (dev) |
 | png2icons | ^2.0.1 | Writes `assets/icon.icns` in `scripts/generate-icons.mjs` (dev); see [App and tray icons](#app-and-tray-icons) |
 
 Node.js built-in `crypto.randomUUID()` for IDs (no `uuid` package — ESM incompatibility).
+
+`package.json` `overrides` lifts every semver 7 to 7.8.6 (electron-updater pins an
+older one). Building needs Node 22.12 or newer (`engines`).
+
+**Checks** (`.github/workflows/checks.yml`): the tests on Windows for every pull
+request and push to `master`, and `npm run audit:gate` on the same plus once a
+day. The gate fails on a high or critical advisory in anything that ships,
+Electron included; build tools are printed only. Its two accepted `xlsx`
+entries hold because the app only writes spreadsheets
+(`test/audit-gate.test.js`). GitHub stops the schedule of a public repository
+after 60 days without activity; re-enable it under Actions > Checks.
+
+**File and folder dialogs** always get a `defaultPath`: since Electron 43 a
+dialog without one opens in Downloads every time. `src/dialog-folders.js`
+remembers one folder per picker (`test/dialog-folders.test.js`).
 
 ---
 

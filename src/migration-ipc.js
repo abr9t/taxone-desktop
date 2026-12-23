@@ -12,6 +12,7 @@ const { ipcMain, dialog, BrowserWindow } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const auth = require('./auth');
+const { lastFolder, rememberFolder, savePath } = require('./dialog-folders');
 const { MAX_FILE_SIZE } = require('./migration');
 
 /**
@@ -155,13 +156,14 @@ function registerMigrationIPC(queue, getWindow, uploader) {
         const win = getWindow() || BrowserWindow.getFocusedWindow();
         const result = await dialog.showSaveDialog(win, {
             title: 'Export Queue',
-            defaultPath: 'quework-queue-export.xlsx',
+            defaultPath: savePath('export', 'quework-queue-export.xlsx'),
             filters: [{ name: 'Excel', extensions: ['xlsx'] }],
         });
 
         if (result.canceled) return null;
 
         XLSX.writeFile(wb, result.filePath);
+        rememberFolder('export', path.dirname(result.filePath));
         shell.openPath(result.filePath);
         return result.filePath;
     });
@@ -171,8 +173,10 @@ function registerMigrationIPC(queue, getWindow, uploader) {
         const result = await dialog.showOpenDialog(win, {
             properties: ['openDirectory'],
             title: 'Select Folder',
+            defaultPath: lastFolder('upload'),
         });
         if (result.canceled || result.filePaths.length === 0) return null;
+        rememberFolder('upload', path.dirname(result.filePaths[0]));
         return result.filePaths[0];
     });
 }

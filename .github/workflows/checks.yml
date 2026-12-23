@@ -1,0 +1,59 @@
+name: Checks
+
+# tests  every pull request and every push to master, on Windows, where the
+#        app is built and used.
+# audit  the same, plus once a day: an advisory can be published against a
+#        lock file nobody has touched. What blocks and what is only printed
+#        is in scripts/npm-audit-gate.js.
+#
+# GitHub turns off the schedule of a public repository after 60 days without
+# activity; Actions > Checks > Enable workflow turns it back on.
+#
+# This workflow runs pull request code, so it gets read access and no secret.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # Reads package-lock.json only; nothing is installed.
+      - run: npm run audit:gate
