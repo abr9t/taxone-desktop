@@ -24,7 +24,7 @@
 const assert = require('assert');
 const { EventEmitter } = require('events');
 const path = require('path');
-const { installStubs, recordingAxios } = require('./helpers/stubs');
+const { installStubs, recordingAxios, fakeSafeStorage } = require('./helpers/stubs');
 
 const SRC = path.join(__dirname, '..', 'src');
 const NEW = 'https://caputa.quework.app';
@@ -35,9 +35,12 @@ function freshSeen() {
     return {
         windows: [], queues: 0, autoResumes: 0, watchStarts: 0, intervals: [], notifications: [], updateChecks: 0,
         menu: null, dialogs: [], installs: [], onFile: null, protocols: [], errorBoxes: [],
-        order: [], quits: 0, tray: null, loginItemWrites: [], watchOpts: null, snapshots: [],
+        order: [], quits: 0, tray: null, loginItemWrites: [], watchOpts: null, snapshots: [], opened: [],
     };
 }
+
+let dialogResponse = 0; // the button index every dialog answers with
+const safe = fakeSafeStorage();
 
 // ─── Fake Electron ────────────────────────────────────────────────
 let readyResolve;
@@ -83,10 +86,11 @@ const electron = {
     ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on: (ch, fn) => { handlers[`on:${ch}`] = fn; } },
     nativeImage: { createFromPath: () => ({}), createEmpty: () => ({}) },
     dialog: {
-        showMessageBox: async o => { seen.dialogs.push(o); return { response: 0 }; },
+        showMessageBox: async o => { seen.dialogs.push(o); return { response: dialogResponse }; },
         showErrorBox: (title, body) => { seen.errorBoxes.push(body); }, showOpenDialog: async () => ({ canceled: true }),
     },
-    shell: { openExternal() {}, openPath() {} },
+    shell: { openExternal: (url) => { seen.opened.push(url); }, openPath() {} },
+    safeStorage: safe.module,
     Notification: class { constructor(o) { seen.notifications.push(o); } show() {} },
 };
 
@@ -202,6 +206,8 @@ async function launch({ serverUrl, token, move = false }) {
     queueStats = {};
     moveAfterUpload = move;
     rec.control.gate = null;
+    dialogResponse = 0;
+    safe.control.available = true;
     handlers = {};
     appListeners = {};
     if (serverUrl) stubs.store.set('serverUrl', serverUrl);
@@ -242,39 +248,173 @@ async function main() {
             'both schemes are registered at launch, the current name first');
         ok('launch registers quework-desktop:// and keeps taxone-desktop:// registered');
 
+        const KEY = 'TaxOneDesktop/api-token';
+        const OTHER = 'https://otherfirm.quework.app';
+        const follow = async (link) => {
+            appListeners['second-instance']({}, ['Quework Desktop.exe', '--flag', link]);
+            await tick();
+        };
+        const startBrowserSignIn = async (serverUrl = NEW) => {
+            const r = await handlers['auth:open-browser-sign-in']({}, serverUrl);
+            assert.deepStrictEqual(r, { success: true });
+            return new URL(seen.opened[seen.opened.length - 1]).searchParams.get('state');
+        };
+        const authLink = (scheme, { token = 'deep-tok', url = NEW, state, firm = 'Caputa CPA' } = {}) => {
+            const q = new URLSearchParams({ token, url, ...(state ? { state } : {}), firm });
+            return `${scheme}://auth?${q}`;
+        };
+
         // A browser sign-in hands the token back in either scheme, and in any
         // letter case Windows passes it through in.
         for (const scheme of ['quework-desktop', 'taxone-desktop', 'Quework-Desktop']) {
             await launch({});
-            const link = `${scheme}://auth?token=deep-tok&url=${encodeURIComponent(NEW)}`;
-            appListeners['second-instance']({}, ['Quework Desktop.exe', '--flag', link]);
-            await tick();
-            assert.strictEqual(stubs.keychain.get('TaxOneDesktop/api-token'), 'deep-tok', `${scheme}: token saved`);
+            const state = await startBrowserSignIn('https://Caputa.quework.app/');
+            assert.match(state, /^[A-Za-z0-9_-]{43}$/);
+            assert.ok(seen.opened[0].startsWith(`${NEW}/desktop/authorize?state=`), seen.opened[0]);
+            dialogResponse = 1;
+            await follow(authLink(scheme, { state }));
+            assert.match(seen.dialogs[0].message, /Caputa CPA/, `${scheme}: asks, naming the firm`);
+            assert.match(seen.dialogs[0].detail, /caputa\.quework\.app/, `${scheme}: and its address`);
+            assert.strictEqual(stubs.keychain.get(KEY), 'deep-tok', `${scheme}: token saved`);
+            assert.strictEqual(stubs.store.has('_token'), false, `${scheme}: no unencrypted copy`);
             assert.strictEqual(stubs.store.get('serverUrl'), NEW, `${scheme}: host saved`);
             assert.ok(seen.windows.some(w => w.file === 'migration.html'), `${scheme}: File Upload opens`);
             assert.ok(seen.notifications.some(n => n.body === 'Successfully signed in.'), `${scheme}: notified`);
-            ok(`${scheme}://auth signs the app in`);
+            assert.ok(!stubs.logs.some(l => l.includes(state) || l.includes('deep-tok')), `${scheme}: neither code nor token is logged`);
+            ok(`${scheme}://auth finishes the sign-in the app started`);
+
+            // The code works once.
+            await follow(authLink(scheme, { state, token: 'again-tok' }));
+            assert.strictEqual(stubs.keychain.get(KEY), 'deep-tok', `${scheme}: a used code changes nothing`);
+            assert.strictEqual(seen.errorBoxes.length, 1);
+            ok(`${scheme}://auth with a used code: ignored`);
         }
+
+        // Without this app's own code nothing is stored, signed in or not.
+        // The dialog would answer Connect, so only the code check stands in
+        // the way.
+        for (const paired of [false, true]) {
+            for (const [what, state] of [['no code', undefined], ['another code', 'A'.repeat(43)]]) {
+                for (const waiting of [false, true]) {
+                    await launch(paired ? { serverUrl: NEW, token: 'tok' } : {});
+                    const real = waiting ? await startBrowserSignIn() : null;
+                    dialogResponse = 1;
+                    await follow(authLink('quework-desktop', { state, token: 'other-tok' }));
+                    const when = `${paired ? 'signed in' : 'signed out'}, ${waiting ? 'sign-in waiting' : 'none waiting'}, ${what}`;
+                    assert.strictEqual(stubs.keychain.get(KEY), paired ? 'tok' : undefined, `${when}: token unchanged`);
+                    assert.strictEqual(stubs.store.get('serverUrl'), paired ? NEW : undefined, `${when}: host unchanged`);
+                    assert.strictEqual(seen.dialogs.length, 0, `${when}: not even asked`);
+                    assert.strictEqual(seen.errorBoxes.length, 1, `${when}: the user is told`);
+                    if (waiting) {
+                        await follow(authLink('quework-desktop', { state: real }));
+                        assert.strictEqual(stubs.keychain.get(KEY), 'deep-tok', `${when}: the real answer still works`);
+                    }
+                }
+            }
+        }
+        ok('an auth link without the code of a sign-in under way: ignored, signed in or not, and it does not cancel that sign-in');
+
+        // The right code for another server.
+        await launch({});
+        dialogResponse = 1;
+        {
+            const state = await startBrowserSignIn();
+            await follow(authLink('quework-desktop', { state, url: OTHER }));
+            assert.strictEqual(stubs.keychain.size, 0);
+            assert.strictEqual(stubs.store.has('serverUrl'), false);
+            assert.strictEqual(seen.errorBoxes.length, 1);
+        }
+        ok('an auth link naming another server than the sign-in was started for: ignored');
+
+        // Cancel in the dialog stores nothing.
+        await launch({ serverUrl: NEW, token: 'tok' });
+        {
+            const state = await startBrowserSignIn(OTHER);
+            await follow(authLink('quework-desktop', { state, url: OTHER, firm: 'Other\u202e\nFirm' }));
+            assert.strictEqual(seen.dialogs.length, 1);
+            assert.strictEqual(seen.dialogs[0].message, 'Connect to Other Firm?', 'the name is shown on one line, cleaned');
+            assert.match(seen.dialogs[0].detail, /Address: otherfirm\.quework\.app\nNow connected to: caputa\.quework\.app/);
+            assert.strictEqual(stubs.keychain.get(KEY), 'tok');
+            assert.strictEqual(stubs.store.get('serverUrl'), NEW);
+        }
+        ok('Cancel in "Connect to this firm?": token and host unchanged');
+
+        // A PC that can store nothing safely: signed in for this run only.
+        await launch({});
+        {
+            const keytar = require('keytar');
+            const origSet = keytar.setPassword;
+            keytar.setPassword = async () => { throw new Error('keychain locked'); };
+            safe.control.available = false;
+            dialogResponse = 1;
+            try {
+                await follow(authLink('quework-desktop', { state: await startBrowserSignIn() }));
+            } finally {
+                keytar.setPassword = origSet;
+            }
+            assert.ok(!JSON.stringify([...stubs.store]).includes('deep-tok'), 'the token is nowhere in the settings');
+            assert.strictEqual(await handlers['migration:is-authenticated'](), true, 'signed in for this run');
+            assert.ok(seen.notifications.some(n => /sign in again after a restart/.test(n.body)), 'and the user is told');
+        }
+        ok('no safe place for the token: signed in until the app closes, and the user is told');
 
         // The same rules for the new scheme: a host off the allowlist is
         // refused and its token never stored.
         await launch({});
-        appListeners['second-instance']({}, ['Quework Desktop.exe',
-            `quework-desktop://auth?token=evil-tok&url=${encodeURIComponent('https://evil.example')}`]);
-        await tick();
+        await follow(`quework-desktop://auth?token=evil-tok&url=${encodeURIComponent('https://evil.example')}`);
         assert.strictEqual(stubs.keychain.size, 0, 'no token saved for a rejected host');
         assert.strictEqual(stubs.store.has('serverUrl'), false, 'no host saved');
         assert.strictEqual(seen.errorBoxes.length, 1, 'the user is told the link was ignored');
         ok('quework-desktop://auth with a host off the allowlist: refused, nothing stored');
 
-        // ...and re-pointing a paired install still asks first.
+        // A connect link fills in the sign-in window and stores nothing.
         await launch({ serverUrl: NEW, token: 'tok' });
-        appListeners['second-instance']({}, ['Quework Desktop.exe',
-            `quework-desktop://connect?url=${encodeURIComponent('https://otherfirm.quework.app')}`]);
-        await tick();
-        assert.strictEqual(seen.dialogs.length, 1, 'the host-change dialog is shown');
-        assert.strictEqual(stubs.store.get('serverUrl'), NEW, 'declined: the host is unchanged');
-        ok('quework-desktop://connect to another firm: asks first, and Cancel keeps the host');
+        dialogResponse = 1;
+        await follow(`quework-desktop://connect?url=${encodeURIComponent(OTHER)}`);
+        assert.strictEqual(stubs.store.get('serverUrl'), NEW, 'the host is unchanged');
+        assert.strictEqual(stubs.keychain.get(KEY), 'tok');
+        assert.strictEqual(await handlers['auth:get-sign-in-url'](), OTHER, 'the sign-in window shows the address');
+        assert.strictEqual(await handlers['get-server-url'](), NEW, 'and File Upload still shows the real one');
+        assert.match(await handlers['auth:get-startup-notice'](), /connected to caputa\.quework\.app.*switch to otherfirm\.quework\.app/);
+        {
+            const win = seen.windows.find(w => w.file === 'login.html');
+            assert.ok(win.sent.some(([ch]) => ch === 'sign-in-refresh'));
+            win.close();
+            assert.strictEqual(await handlers['auth:get-sign-in-url'](), NEW, 'gone once the window closes');
+            assert.strictEqual(await handlers['auth:get-startup-notice'](), null);
+        }
+        ok('quework-desktop://connect to another firm, signed in: only fills in the sign-in window');
+
+        await launch({});
+        await follow(`quework-desktop://connect?url=${encodeURIComponent(NEW)}`);
+        assert.strictEqual(stubs.store.has('serverUrl'), false, 'nothing stored');
+        assert.strictEqual(await handlers['auth:get-sign-in-url'](), NEW);
+        assert.deepStrictEqual(seen.windows.map(w => w.file), ['login.html']);
+        ok('quework-desktop://connect, signed out: fills in the sign-in window, stores nothing');
+
+        await launch({ serverUrl: NEW, token: 'tok' });
+        await follow(`quework-desktop://connect?url=${encodeURIComponent(NEW)}`);
+        assert.deepStrictEqual(seen.windows.map(w => w.file), ['migration.html'], 'no sign-in window');
+        ok('quework-desktop://connect to the current firm: File Upload');
+
+        // Pasting a token asks too, with the address.
+        await launch({});
+        assert.deepStrictEqual(await handlers['auth:login']({}, { serverUrl: NEW, token: 'pasted' }), { success: false, error: 'Not connected.' });
+        assert.match(seen.dialogs[0].detail, /Address: caputa\.quework\.app/);
+        assert.strictEqual(stubs.keychain.size, 0);
+        assert.strictEqual(stubs.store.has('serverUrl'), false);
+        ok('a pasted token: asks with the address, and Cancel stores nothing');
+
+        // A sign-in the server no longer accepts says so.
+        rec.control.failWith = Object.assign(new Error('401'), { response: { status: 401 } });
+        try {
+            await launch({ serverUrl: NEW, token: 'tok' });
+        } finally {
+            rec.control.failWith = null;
+        }
+        assert.deepStrictEqual(seen.windows.map(w => w.file), ['login.html']);
+        assert.match(await handlers['auth:get-startup-notice'](), /sign-in has ended.*90 days/);
+        ok('startup with a sign-in the server refuses: the sign-in window says why');
 
         // Any other scheme is not a deep link: the token in it is never read.
         await launch({});
@@ -361,8 +501,7 @@ async function main() {
         assert.strictEqual(seen.queues + seen.watchStarts + reconnectLoops(), 0, 'nothing started');
         assertUpdatesStarted('startup threw');
         assert.strictEqual(stubs.store.get('serverUrl'), NEW, 'host kept');
-        assert.strictEqual(stubs.store.get('_token'), 'tok', '_token kept');
-        assert.strictEqual(stubs.keychain.get('TaxOneDesktop/api-token'), 'tok', 'keychain token kept');
+                assert.strictEqual(stubs.keychain.get('TaxOneDesktop/api-token'), 'tok', 'keychain token kept');
         ok("getToken's flag read throws: sign-in window with the error, nothing cleared, nothing sent; updates still start");
     }
 
@@ -391,8 +530,9 @@ async function main() {
 
     // ─── Until a valid host is stored again ────────────────────────
     {
+        dialogResponse = 1;
         const r = await handlers['auth:login']({}, { serverUrl: NEW, token: 'new-tok' });
-        assert.deepStrictEqual(r, { success: true });
+        assert.deepStrictEqual(r, { success: true, serverUrl: NEW, remembered: true });
         assert.strictEqual(stubs.store.get('serverUrl'), NEW);
         assert.strictEqual(seen.queues, 1, 'the queue starts after a valid sign-in');
         assert.strictEqual(seen.watchStarts, 1);
@@ -598,6 +738,7 @@ async function main() {
 
         // Sign out, then in again: files that landed meanwhile are looked for.
         await handlers['auth:sign-out']();
+        dialogResponse = 1;
         await handlers['auth:login']({}, { serverUrl: NEW, token: 'tok-2' });
         assert.strictEqual(seen.watchOpts.includeExisting, true, 'the first watch after a sign-in looks again');
         assert.strictEqual(typeof seen.watchOpts.offerExisting, 'function', 'against the snapshot');

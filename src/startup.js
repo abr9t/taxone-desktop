@@ -1,5 +1,8 @@
 const { debugLog } = require('./debug-log');
 
+const SIGN_IN_ENDED = 'Your sign-in has ended. This happens when Quework Desktop has not been used '
+    + 'for 90 days, or when the sign-in was removed in Quework. Sign in again to continue.';
+
 /**
  * What the app does at launch, once the one-time migrations have run.
  * main.js acts on the answer; keeping the decision here lets it be tested
@@ -9,9 +12,10 @@ const { debugLog } = require('./debug-log');
  *       Open the sign-in window and start nothing else: no API client, no
  *       watcher, no upload queue — so no autoResume and no 30s reconnect
  *       loop — until a sign-in stores a valid host again.
- *   { action: 'resume', serverUrl, token, status }
+ *   { action: 'resume', serverUrl, token, status, remembered? }
  *       serverUrl has passed validation; status is verifyToken()'s answer
- *       ('ok', 'network_error' or 'tls_error').
+ *       ('ok', 'network_error' or 'tls_error'). remembered is false when the
+ *       token could only be kept in memory (see saveToken in auth.js).
  *
  * The stored host is checked before the token is read, and nothing here
  * sends a request until it has passed.
@@ -43,13 +47,15 @@ async function resolveStartup({ auth, uploader, log = debugLog }) {
         };
     }
 
+    const { remembered } = await auth.migrateStoredToken();
     const token = await auth.getToken();
     if (!token || !host.url) return { action: 'login' };
 
     const status = await uploader.verifyToken();
-    if (status === 'auth_error' || status === 'host_rejected') return { action: 'login' };
+    if (status === 'host_rejected') return { action: 'login' };
+    if (status === 'auth_error') return { action: 'login', notice: SIGN_IN_ENDED };
 
-    return { action: 'resume', serverUrl: host.url, token, status };
+    return { action: 'resume', serverUrl: host.url, token, status, ...(remembered ? {} : { remembered }) };
 }
 
 module.exports = { resolveStartup };

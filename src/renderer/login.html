@@ -226,6 +226,7 @@
         <div class="success-check">&#10003;</div>
         <div class="success-msg">Connected to Quework</div>
         <div class="success-url" id="successUrl"></div>
+        <div class="success-url" id="successNote" style="display: none">This PC could not save your sign-in safely, so Quework Desktop will ask you to sign in again after a restart.</div>
         <button class="success-close" onclick="window.close()">Close</button>
     </div>
 
@@ -240,17 +241,21 @@
         const tokenSubmitBtn = document.getElementById('tokenSubmitBtn');
 
         async function init() {
-            const serverUrl = await window.taxone.getServerUrl();
+            const serverUrl = await window.taxone.getSignInUrl();
             if (serverUrl) {
                 document.getElementById('serverUrl').value = serverUrl;
             }
-            // Set when startup rejected the stored server and signed out.
+            // Why the window opened, if there is something to say.
             const notice = await window.taxone.getStartupNotice();
             if (notice) {
                 showError(notice);
+            } else {
+                hideError();
             }
         }
         init();
+        // A connect link arrived while this window was open.
+        window.taxone.onSignInRefresh(init);
 
         function showError(msg) {
             errorEl.textContent = msg;
@@ -304,9 +309,13 @@
             if (result.success) {
                 document.getElementById('loginContent').style.display = 'none';
                 document.querySelector('.help').style.display = 'none';
-                document.getElementById('successUrl').textContent = serverUrl;
+                document.getElementById('successUrl').textContent = result.serverUrl;
                 document.getElementById('successState').style.display = 'block';
-                setTimeout(() => window.close(), 2000);
+                if (result.remembered) {
+                    setTimeout(() => window.close(), 2000);
+                } else {
+                    document.getElementById('successNote').style.display = 'block';
+                }
             } else {
                 showError(result.error);
                 tokenSubmitBtn.disabled = false;

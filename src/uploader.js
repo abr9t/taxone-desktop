@@ -94,6 +94,8 @@ function createApiClient(serverUrl, token, { timeout = 300000 } = {}) {
             // what the confirm window and the sign-in window show.
             const secs = Math.ceil(retryAfterMs(retryAfterHeader(err), Date.now()) / 1000);
             err.message = `Quework is busy right now. Try again in ${secs} seconds.`;
+        } else if (err.response && err.response.status === 401) {
+            err.message = 'Your sign-in has ended. Sign out from the Quework tray icon, then sign in again.';
         }
         return Promise.reject(err);
     });

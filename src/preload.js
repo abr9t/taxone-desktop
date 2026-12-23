@@ -4,7 +4,7 @@ contextBridge.exposeInMainWorld('taxone', {
     // Auth
     login: (data) => ipcRenderer.invoke('auth:login', data),
     signOut: () => ipcRenderer.invoke('auth:sign-out'),
-    getServerUrl: () => ipcRenderer.invoke('get-server-url'),
+    getSignInUrl: () => ipcRenderer.invoke('auth:get-sign-in-url'),
     getStartupNotice: () => ipcRenderer.invoke('auth:get-startup-notice'),
     openBrowserSignIn: (serverUrl) => ipcRenderer.invoke('auth:open-browser-sign-in', serverUrl),
 
@@ -32,6 +32,9 @@ contextBridge.exposeInMainWorld('taxone', {
     getQueueState: () => ipcRenderer.invoke('queue:state'),
 
     // Events from main process
+    onSignInRefresh: (callback) => {
+        ipcRenderer.on('sign-in-refresh', () => callback());
+    },
     onQueueUpdated: (callback) => {
         ipcRenderer.on('queue-updated', (_, data) => callback(data));
     },

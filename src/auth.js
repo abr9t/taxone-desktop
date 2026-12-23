@@ -47,20 +47,49 @@ const ACCOUNT_NAME = 'api-token';
 
 let keytar = null;
 
-// Try to load keytar — falls back to electron-store if unavailable
-// (keytar requires native compilation; electron-store works everywhere)
+// Where the token is kept, in order:
+//   1. the OS keychain (keytar);
+//   2. if the keychain does not work on this PC, the settings file, encrypted
+//      with a key Windows holds for this user (Electron's safeStorage);
+//   3. if that does not work either, memory: the user signs in again after a
+//      restart, and is told so.
+// The token is never written to disk unencrypted.
 try {
     keytar = require('keytar');
-} catch {
-    console.warn('keytar not available — using encrypted electron-store for token storage');
+} catch (err) {
+    debugLog(`[auth] The OS keychain is not available: ${err.message}`);
 }
 
-// Set when clearToken() could not delete the keychain entry. The keychain
-// still holds a token that was meant to be gone — after a rejected host it
-// may already have been sent there — so while this is set getToken() does
-// not read the keychain at all, only the electron-store fallback, which
-// clearToken() did delete. Removed only once saveToken() has put a new token
-// in the keychain, so the revoked one can never be read back.
+// Written by versions before 1.6.0 beside the keychain copy, and always the
+// newest one they had. migrateStoredToken() moves it at startup.
+const LEGACY_TOKEN = '_token';
+const ENCRYPTED_TOKEN = '_tokenEncrypted';
+
+const KEYCHAIN_RETRY_MS = 500;
+
+// Case 3 above.
+let memoryToken = null;
+
+// Null when the OS cannot encrypt for us. Linux's basic_text backend uses a
+// fixed key, so it does not count.
+async function encryption() {
+    try {
+        const { safeStorage } = require('electron');
+        if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
+        if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') return null;
+        return safeStorage;
+    } catch (err) {
+        debugLog(`[auth] Encrypted storage is not available: ${err.message}`);
+        return null;
+    }
+}
+
+// Set when the keychain still holds a token that must not be used: one
+// clearToken() could not delete (after a rejected host it may already have
+// been sent there), or an older one that saveToken() could not replace. While
+// this is set getToken() does not read the keychain at all. Removed only once
+// saveToken() has put a new token in the keychain, so the revoked one can
+// never be read back.
 const KEYCHAIN_REVOKED = '_keychainTokenRevoked';
 
 // The same revocation, for this run, in memory — so it holds even when the
@@ -73,43 +102,143 @@ function keychainRevoked() {
 }
 
 async function getToken() {
+    if (memoryToken) return memoryToken;
+
+    // Still there only if migrateStoredToken() has not run or could not
+    // finish; it is newer than anything in the keychain (see LEGACY_TOKEN).
+    const legacy = store.get(LEGACY_TOKEN, null);
+    if (legacy) return legacy;
+
     if (keytar && !keychainRevoked()) {
-        try {
-            return await keytar.getPassword(SERVICE_NAME, ACCOUNT_NAME);
-        } catch {
-            // Fall through to store
-        }
+        const token = await readKeychain();
+        if (token) return token;
     }
-    return store.get('_token', null);
+    return readEncryptedToken();
 }
 
-async function saveToken(token) {
-    // Always save to electron-store as fallback
-    store.set('_token', token);
-    if (keytar) {
+// A read can fail while Windows is still starting up, so try twice.
+async function readKeychain() {
+    for (const last of [false, true]) {
         try {
-            await keytar.setPassword(SERVICE_NAME, ACCOUNT_NAME, token);
-            keychainRevokedThisRun = false;
-            store.delete(KEYCHAIN_REVOKED);
-        } catch {
-            // keytar failed — token is still in electron-store, and a
-            // revoked keychain entry stays unread
+            return await keytar.getPassword(SERVICE_NAME, ACCOUNT_NAME);
+        } catch (err) {
+            debugLog(`[auth] Could not read the keychain: ${err.message}`);
+            if (!last) await new Promise(resolve => setTimeout(resolve, KEYCHAIN_RETRY_MS));
         }
+    }
+    return null;
+}
+
+async function readEncryptedToken() {
+    const stored = store.get(ENCRYPTED_TOKEN, null);
+    if (!stored) return null;
+    const safeStorage = await encryption();
+    if (!safeStorage) return null;
+    try {
+        const { result } = await safeStorage.decryptStringAsync(Buffer.from(stored, 'base64'));
+        return result || null;
+    } catch (err) {
+        debugLog(`[auth] Could not decrypt the stored token: ${err.message}`);
+        return null;
+    }
+}
+
+async function writeToKeychain(token) {
+    if (!keytar) return false;
+    try {
+        await keytar.setPassword(SERVICE_NAME, ACCOUNT_NAME, token);
+        // Read it back: only a copy that is really there may replace another.
+        if (await keytar.getPassword(SERVICE_NAME, ACCOUNT_NAME) === token) return true;
+        debugLog('[auth] The keychain did not return the token that was just saved');
+    } catch (err) {
+        debugLog(`[auth] Could not save the token to the keychain: ${err.message}`);
+    }
+    return false;
+}
+
+async function encryptToken(token) {
+    const safeStorage = await encryption();
+    if (!safeStorage) return null;
+    try {
+        const encrypted = await safeStorage.encryptStringAsync(token);
+        const { result } = await safeStorage.decryptStringAsync(encrypted);
+        if (result === token) return encrypted.toString('base64');
+        debugLog('[auth] The encrypted token did not decrypt to the same value');
+    } catch (err) {
+        debugLog(`[auth] Could not encrypt the token: ${err.message}`);
+    }
+    return null;
+}
+
+/**
+ * Stores the token and removes every other copy. The unencrypted copy an
+ * older version left goes last, so a failure on the way loses nothing; it
+ * throws if the settings file cannot be written.
+ * @returns {Promise<{remembered: boolean}>} remembered is false when the
+ *          token is only in memory, so the user signs in again after a restart
+ */
+async function saveToken(token) {
+    if (await writeToKeychain(token)) {
+        store.delete(KEYCHAIN_REVOKED);
+        keychainRevokedThisRun = false;
+        store.delete(ENCRYPTED_TOKEN);
+        store.delete(LEGACY_TOKEN);
+        memoryToken = null;
+        return { remembered: true };
+    }
+
+    // The keychain may still hold an older token.
+    keychainRevokedThisRun = true;
+    store.set(KEYCHAIN_REVOKED, true);
+
+    const encrypted = await encryptToken(token);
+    if (encrypted) {
+        store.set(ENCRYPTED_TOKEN, encrypted);
+    } else {
+        store.delete(ENCRYPTED_TOKEN);
+        debugLog('[auth] This PC cannot store the token safely; keeping it in memory until the app closes');
+    }
+    store.delete(LEGACY_TOKEN);
+    memoryToken = encrypted ? null : token;
+    return { remembered: !!encrypted };
+}
+
+/**
+ * Moves the token an older version left in the settings file to where
+ * saveToken() keeps it. Never throws: if it cannot finish, the token stays
+ * readable where it is and the next launch tries again.
+ * @returns {Promise<{remembered: boolean}>}
+ */
+async function migrateStoredToken() {
+    try {
+        const legacy = store.get(LEGACY_TOKEN, null);
+        if (!legacy) return { remembered: true };
+        const result = await saveToken(legacy);
+        debugLog('[auth] Moved the saved sign-in to its new place');
+        return result;
+    } catch (err) {
+        debugLog(`[auth] Could not move the saved sign-in, will try again at the next launch: ${err.message}`);
+        return { remembered: true };
     }
 }
 
 async function clearToken() {
-    // The _token fallback first: it is the plain-text copy, and the one this
-    // app can always reach. try/finally so the keychain delete is still
-    // attempted if it throws.
+    memoryToken = null;
+    // The copies in the settings file first: they are the ones this app can
+    // always reach. try/finally so each removal is attempted even if another
+    // throws.
     try {
-        store.delete('_token');
+        store.delete(LEGACY_TOKEN);
     } finally {
-        if (keytar) {
-            try {
-                await keytar.deletePassword(SERVICE_NAME, ACCOUNT_NAME);
-            } catch (err) {
-                revokeKeychainToken(err);
+        try {
+            store.delete(ENCRYPTED_TOKEN);
+        } finally {
+            if (keytar) {
+                try {
+                    await keytar.deletePassword(SERVICE_NAME, ACCOUNT_NAME);
+                } catch (err) {
+                    revokeKeychainToken(err);
+                }
             }
         }
     }
@@ -282,8 +411,7 @@ function saveServerUrl(url) {
 // token there unprompted. main.js runs this once, after migrateLegacyHost()
 // and before anything authenticated.
 //
-// A rejected host is cleared together with the token, from the keychain and
-// the electron-store fallback both: it may already have been sent to that
+// A rejected host is cleared together with every copy of the token: it may already have been sent to that
 // host, so it is no longer a secret worth keeping.
 
 /**
@@ -334,7 +462,7 @@ async function enforcePersistedServerUrl() {
 }
 
 module.exports = {
-    getToken, saveToken, clearToken,
+    getToken, saveToken, clearToken, migrateStoredToken,
     getServerUrl, saveServerUrl, validateServerUrl,
     migrateLegacyHost, enforcePersistedServerUrl,
 };

@@ -9,10 +9,10 @@
  * was sent" is checked directly.
  */
 const assert = require('assert');
-const { installStubs, recordingAxios } = require('./helpers/stubs');
+const { installStubs, recordingAxios, fakeSafeStorage } = require('./helpers/stubs');
 
 const rec = recordingAxios();
-const stubs = installStubs({ isPackaged: true, keytar: true, axios: rec.module });
+const stubs = installStubs({ isPackaged: true, keytar: true, safeStorage: fakeSafeStorage().module, axios: rec.module });
 const auth = require('../src/auth');
 const uploader = require('../src/uploader');
 const { resolveStartup } = require('../src/startup');
@@ -70,7 +70,7 @@ async function main() {
 
     {
         reset({ serverUrl: 'https://evil.example', storeToken: 'only-in-store' });
-        assert.strictEqual(await auth.getToken(), null, 'precondition: keytar present, keychain empty');
+        assert.strictEqual(stubs.keychain.size, 0, 'precondition: keytar present, keychain empty');
         await auth.enforcePersistedServerUrl();
         assert.strictEqual(stubs.store.has('_token'), false);
         ok('a token that exists only in the electron-store _token fallback is cleared');
@@ -126,8 +126,8 @@ async function main() {
             keytar.setPassword = origSet;
         }
         assert.strictEqual(stubs.keychain.get(KEY), 'old', 'precondition: the old token is still in the keychain');
-        assert.strictEqual(await auth.getToken(), 'fresh', 'the new token, from the fallback — never the revoked one');
-        ok('a failed keychain write keeps the revocation: the fallback token is used, not the revoked one');
+        assert.strictEqual(await auth.getToken(), 'fresh', 'the new token, from the encrypted copy — never the revoked one');
+        ok('a failed keychain write keeps the revocation: the encrypted copy is used, not the revoked one');
         await auth.saveToken('lift'); // the keychain works again: lift this run's revocation for the cases below
     }
     {
@@ -187,8 +187,8 @@ async function main() {
     }
     {
         // Negative: a keychain read that fails is not a revocation. getToken
-        // falls back to _token this once and reads the keychain next time.
-        reset({ keychainToken: 'kc', storeToken: 'st' });
+        // finds nothing this once and reads the keychain next time.
+        reset({ keychainToken: 'kc' });
         const keytar = require('keytar');
         const origGet = keytar.getPassword;
         keytar.getPassword = async () => { throw new Error('keychain busy'); };
@@ -198,10 +198,10 @@ async function main() {
         } finally {
             keytar.getPassword = origGet;
         }
-        assert.strictEqual(first, 'st', 'a failed keychain read falls back to _token');
+        assert.strictEqual(first, null, 'a failed keychain read finds no token');
         assert.strictEqual(stubs.store.has('_keychainTokenRevoked'), false, 'flag absent after keytar.getPassword fails');
         assert.strictEqual(await auth.getToken(), 'kc', 'the keychain is read again once it answers');
-        ok('keytar.getPassword fails: falls back once, no revocation flag, stored or in memory');
+        ok('keytar.getPassword fails: no token this once, no revocation flag, stored or in memory');
     }
 
     // ─── Accepted hosts ────────────────────────────────────────────
@@ -261,7 +261,7 @@ async function main() {
         ok('after a rejected startup, search/folders/upload/verify send nothing');
     }
     {
-        // Seeded the way saveToken() writes it: keychain and fallback both.
+        // Seeded the way versions before 1.6.0 left it: both copies.
         reset({ serverUrl: NEW, keychainToken: 'tok', storeToken: 'tok' });
         const d = await resolveStartup({ auth, uploader, log: () => {} });
         assert.deepStrictEqual(d, { action: 'resume', serverUrl: NEW, token: 'tok', status: 'ok' });
@@ -285,9 +285,9 @@ async function main() {
         }
         assert.strictEqual(stubs.store.get('serverUrl'), NEW, `${status}: host kept`);
         assert.strictEqual(stubs.keychain.get(KEY), 'tok', `${status}: keychain token kept`);
-        assert.strictEqual(stubs.store.get('_token'), 'tok', `${status}: _token fallback kept`);
+        assert.strictEqual(stubs.store.has('_token'), false, `${status}: the unencrypted copy is gone`);
         assert.strictEqual(await auth.getToken(), 'tok', `${status}: still signed in`);
-        ok(`startup with ${status}: resume, host and token kept in both stores`);
+        ok(`startup with ${status}: resume, host and token kept, the unencrypted copy moved`);
     }
     {
         reset({ serverUrl: NEW });
@@ -386,7 +386,7 @@ async function main() {
         assert.deepStrictEqual(r, { ok: true, url: NEW });
         assert.strictEqual(stubs.store.get('serverUrl'), RAW, 'host kept (as stored — the write failed)');
         assert.strictEqual(stubs.keychain.get(KEY), 'tok', 'keychain token kept');
-        assert.strictEqual(stubs.store.get('_token'), 'tok', '_token fallback kept');
+        assert.strictEqual(stubs.store.has('_token'), false, 'the unencrypted copy is gone');
         assert.ok(stubs.logs.some(l => l.includes('Could not persist the canonical server URL')), 'logged');
         assert.strictEqual(rec.calls.find(c => c.baseURL).baseURL, NEW, 'startup talks to the canonical URL');
         ok('canonical-form write throws: host and token survive, startup continues on the canonical URL');

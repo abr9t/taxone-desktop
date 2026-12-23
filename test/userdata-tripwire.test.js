@@ -30,7 +30,8 @@ Module._load = function (request, ...rest) {
     }
     if (request === './debug-log') {
         return {
-            debugLog: (...a) => recorded.push(a.join(' ')),
+            // debugLog also reports the stubbed-off keytar; the tripwire uses debugError.
+            debugLog: () => {},
             debugError: (...a) => recorded.push(a.join(' ')),
         };
     }
