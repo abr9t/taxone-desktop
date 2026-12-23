@@ -189,9 +189,9 @@ async function encryptToken(token) {
  * older version left goes last, so a failure on the way loses nothing.
  *
  * Throws if the settings file cannot be written. The keychain is marked "do
- * not read" before it is touched: a locked file fails there, with nothing
- * changed, and a failure further on leaves a new token that is not used
- * rather than one paired with the old server.
+ * not read" before it is touched, so a file that is already locked fails
+ * there with nothing changed. A failure further on can leave either token:
+ * main.js forgets the old address first when the server changes.
  * @returns {Promise<{remembered: boolean}>} remembered is false when the
  *          token is only in memory, so the user signs in again after a restart
  */
@@ -410,6 +410,10 @@ function validateServerUrl(input, opts = {}) {
     return { ok: true, url: `https://${host}` };
 }
 
+function forgetServerUrl() {
+    store.delete('serverUrl');
+}
+
 /**
  * Throws on an invalid URL. Callers that can put a message in front of the
  * user should call validateServerUrl() first and report result.error.
@@ -482,6 +486,6 @@ async function enforcePersistedServerUrl() {
 
 module.exports = {
     getToken, saveToken, clearToken, migrateStoredToken, savedSignInUnreadable,
-    getServerUrl, saveServerUrl, validateServerUrl,
+    getServerUrl, saveServerUrl, forgetServerUrl, validateServerUrl,
     migrateLegacyHost, enforcePersistedServerUrl,
 };

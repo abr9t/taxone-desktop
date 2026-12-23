@@ -224,7 +224,8 @@ The tray flyout exposes `window.quework` (four calls: `getState`, `onState`, `ac
   1. the OS keychain via keytar (`TaxOneDesktop` / `api-token`), read back after every save;
   2. if that fails, `_tokenEncrypted` in the settings file, encrypted by Electron's asynchronous `safeStorage`;
   3. if that is not available either, memory: signed in until the app closes. `saveToken()` returns `{ remembered: false }` and the user is told
-- A save marks the keychain "do not read" (`_keychainTokenRevoked`) before touching it and lifts the mark when the new token is in, so an interrupted save never pairs a token with the wrong server. If the address then cannot be saved, the token is cleared too
+- A save marks the keychain "do not read" (`_keychainTokenRevoked`) before touching it and lifts the mark when the new token is in. A file that is already locked fails there, with nothing changed
+- When the server changes, `completeSignIn()` (`main.js`) removes the stored `serverUrl` first and writes the new one last. An interrupted change leaves no address, so the next launch sends nothing and opens the sign-in window
 - A save removes every other copy. `migrateStoredToken()` runs at startup, after the host check: it moves the `_token` that versions before 1.6.0 kept in the settings file (always their newest copy, so it wins over a different keychain entry). If it cannot finish, `_token` stays readable and the next launch tries again
 - Server URL stored in `electron-store` (store name: `taxone-settings`). Every write goes through `auth.validateServerUrl()` — an allowlist, not a normalizer — see [Server URL validation](#server-url-validation). `saveServerUrl()` throws rather than storing a host that fails it
 - Token verified on app start via `GET /api/desktop/clients?search=&limit=1`

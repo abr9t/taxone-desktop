@@ -201,9 +201,30 @@ async function main() {
         stubs.store.set('_tokenEncrypted', Buffer.from('garbage').toString('base64'));
         assert.strictEqual(await auth.getToken(), null);
         assert.strictEqual(auth.savedSignInUnreadable(), true);
+        safe.control.available = false;
+        await auth.getToken();
+        assert.strictEqual(auth.savedSignInUnreadable(), true, 'also with encryption unavailable');
         assert.strictEqual(await fresh().getToken(), null);
         assert.strictEqual(require('../src/auth').savedSignInUnreadable(), false, 'nothing stored is not unreadable');
         ok('an encrypted copy that cannot be decrypted counts as signed out');
+    }
+    {
+        // A run in which keytar does not load: an earlier run's keychain
+        // token must not come back after a sign-out.
+        fresh({ keychain: 'secret-old' });
+        const Module = require('module');
+        const load = Module._load;
+        Module._load = function (request, ...rest) {
+            if (request === 'keytar') throw new Error('keytar did not load');
+            return load.call(this, request, ...rest);
+        };
+        try {
+            await restart().clearToken();
+        } finally {
+            Module._load = load;
+        }
+        assert.strictEqual(await restart().getToken(), null);
+        ok('a sign-out without keytar: the keychain token is not used later');
     }
 }
 

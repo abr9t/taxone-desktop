@@ -53,7 +53,7 @@ async function resolveStartup({ auth, uploader, log = debugLog }) {
 
     const { remembered } = await auth.migrateStoredToken();
     const token = await auth.getToken();
-    const signedOut = () => ({ action: 'login', ...(auth.savedSignInUnreadable() ? { notice: UNREADABLE } : {}) });
+    const signedOut = () => ({ action: 'login', ...(host.url && auth.savedSignInUnreadable() ? { notice: UNREADABLE } : {}) });
     if (!token || !host.url) return signedOut();
 
     const status = await uploader.verifyToken();

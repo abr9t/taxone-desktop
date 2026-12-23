@@ -518,7 +518,9 @@ if (-not (Test-Path -LiteralPath $bf)) {
       → "This link was ignored", `serverUrl` unchanged in the settings file.
 - [ ] **Host-change confirmation.** Paste:
       `taxone-desktop://connect?url=https://otherfirm.quework.app`
-      → a "Change Quework server?" dialog. **Cancel it.** `serverUrl` unchanged.
+      → up to v1.4.1: a "Change Quework server?" dialog, **Cancel it**. From
+      v1.6.0: the sign-in window opens with that address (see section 10).
+      Either way `serverUrl` is unchanged.
 - [ ] **End-to-end upload.** Drop a PDF into the watch folder, confirm it in the
       window, and verify it lands in the client's documents on
       `caputa.quework.app`. This is also the check that the released build

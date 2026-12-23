@@ -194,7 +194,7 @@ function assertUpdatesStarted(when) {
     assert.strictEqual(seen.updateChecks, 0, `${when}: no check at launch`);
 }
 
-async function launch({ serverUrl, token, move = false }) {
+async function launch({ serverUrl, token, move = false, gate = null }) {
     for (const key of Object.keys(require.cache)) {
         if (key.startsWith(SRC)) delete require.cache[key];
     }
@@ -206,7 +206,7 @@ async function launch({ serverUrl, token, move = false }) {
     autoUpdater = freshAutoUpdater();
     queueStats = {};
     moveAfterUpload = move;
-    rec.control.gate = null;
+    rec.control.gate = gate;
     dialogResponse = 0;
     safe.control.available = launchWithEncryption;
     handlers = {};
@@ -467,28 +467,108 @@ async function main() {
             ok('startup when the old copy has no safe place: resumes for this run and says so');
         }
 
-        // The settings file fails while changing firms: a token is never left
-        // with the other firm's address.
-        for (const failing of ['_keychainTokenRevoked', 'serverUrl']) {
-            await launch({ serverUrl: NEW, token: 'tok' });
+        // Changing firms, with the settings file failing at each write in
+        // turn: a token is never left with the other firm's address.
+        {
+            const keytar = require('keytar');
+            const { setPassword, deletePassword } = keytar;
+            const { set, delete: del } = stubs.store;
+            const failures = {
+                'one write fails': (i, n) => i === n,
+                'locked from then on': (i, n) => i >= n,
+                'closed at that point': (i, n) => i >= n,
+            };
+            for (const encrypted of [false, true]) {
+                for (const [how, fails] of Object.entries(failures)) {
+                    let n = 0;
+                    for (let finished = false; !finished; n++) {
+                        assert.ok(n < 20, 'the sign-in finishes once no write fails');
+                        await launch({ serverUrl: NEW, token: 'tok' });
+                        const state = await startBrowserSignIn(OTHER);
+                        dialogResponse = 1;
+                        let writes = 0;
+                        const guarded = real => function (...args) {
+                            if (fails(writes++, n)) throw new Error('EPERM: settings file locked');
+                            return real.apply(this, args);
+                        };
+                        stubs.store.set = guarded(set);
+                        stubs.store.delete = guarded(del);
+                        if (encrypted) keytar.setPassword = async () => { throw new Error('keychain locked'); };
+                        if (how === 'closed at that point') keytar.deletePassword = async () => { throw new Error('closed'); };
+                        try {
+                            await follow(authLink('quework-desktop', { state, url: OTHER }));
+                        } finally {
+                            Object.assign(stubs.store, { set, delete: del });
+                            Object.assign(keytar, { setPassword, deletePassword });
+                        }
+                        assert.strictEqual(seen.dialogs[0].defaultId, 0, 'changing firms: Enter does not connect');
+                        finished = seen.errorBoxes.length === 0;
+
+                        // What the next launch would find.
+                        delete require.cache[path.join(SRC, 'auth.js')];
+                        const next = require(path.join(SRC, 'auth.js'));
+                        const pair = [next.getServerUrl(), await next.getToken()];
+                        const at = `${encrypted ? 'encrypted' : 'keychain'}, ${how}, write ${n}: ${pair}`;
+                        if (finished) assert.deepStrictEqual(pair, [OTHER, 'deep-tok'], at);
+                        else if (n === 0) assert.deepStrictEqual(pair, [NEW, 'tok'], at);
+                        else assert.strictEqual(pair[0], '', at);
+                        if (!finished) assert.match(seen.errorBoxes[0], /Could not finish signing in/);
+                    }
+                    assert.ok(n > 4, `precondition: several writes were tried (${n})`);
+                }
+            }
+        }
+        ok('a settings file that fails at any write during a change of firm: the old pair, or no address at all');
+
+        // "Connected" follows the sign-in and the sign-out, not the token.
+        {
+            await launch({});
+            dialogResponse = 1;
+            await follow(authLink('quework-desktop', { state: await startBrowserSignIn() }));
+            const closeAll = () => seen.windows.splice(0).forEach(w => w.close());
+            closeAll();
+            const link = `quework-desktop://connect?url=${encodeURIComponent(NEW)}`;
+            const opened = () => seen.windows.map(w => w.file);
+            await follow(link);
+            assert.deepStrictEqual(opened(), ['migration.html'], 'after a sign-in: File Upload');
+
+            // Sign out with the sign-in window already open for another firm.
+            await follow(`quework-desktop://connect?url=${encodeURIComponent(OTHER)}`);
+            const login = seen.windows.find(w => w.file === 'login.html');
+            assert.match(await handlers['auth:get-startup-notice'](), /is connected to/);
+            const refreshes = () => login.sent.filter(([ch]) => ch === 'sign-in-refresh').length;
+            const before = refreshes();
+            await handlers['auth:sign-out']();
+            assert.strictEqual(refreshes(), before + 1, 'the open window starts over');
+            assert.strictEqual(await handlers['auth:get-startup-notice'](), null, 'no longer says connected');
+            const sent = rec.calls.length;
+            await assert.rejects(require(path.join(SRC, 'uploader.js')).searchClients('x'), /Not authenticated/);
+            assert.strictEqual(rec.calls.length, sent, 'nothing sent after a sign-out');
+
+            closeAll();
+            await follow(link);
+            assert.deepStrictEqual(opened(), ['login.html'], 'after a sign-out: the sign-in window');
+        }
+        ok('a connect link opens File Upload while connected and the sign-in window after a sign-out');
+
+        // A sign-in made while the startup check waits for the network wins.
+        {
+            let release;
+            await launch({ serverUrl: NEW, token: 'tok', gate: new Promise(r => { release = r; }) });
+            assert.deepStrictEqual(seen.windows, [], 'precondition: startup is still waiting');
             const state = await startBrowserSignIn(OTHER);
             dialogResponse = 1;
-            const realSet = stubs.store.set;
-            stubs.store.set = function (key, val) {
-                if (key === failing) throw new Error('EPERM: settings file locked');
-                return realSet.call(this, key, val);
-            };
-            try {
-                await follow(authLink('quework-desktop', { state, url: OTHER }));
-            } finally {
-                stubs.store.set = realSet;
-            }
-            assert.strictEqual(seen.dialogs[0].defaultId, 0, 'changing firms: Enter does not connect');
-            assert.match(seen.errorBoxes[0], /Could not finish signing in/);
-            assert.strictEqual(stubs.store.get('serverUrl'), NEW);
-            assert.strictEqual(stubs.keychain.get(KEY), failing === 'serverUrl' ? undefined : 'tok', `${failing}: token`);
+            await follow(authLink('quework-desktop', { state, url: OTHER }));
+            release();
+            await tick();
+            assert.deepStrictEqual(seen.windows.map(w => w.file), ['migration.html']);
+            assert.strictEqual(seen.watchStarts, 1, 'started once');
+            await handlers['migration:is-authenticated']();
+            rec.calls.length = 0;
+            await require(path.join(SRC, 'uploader.js')).searchClients('x').catch(() => {});
+            assert.ok(rec.calls.length && rec.calls.every(c => c.baseURL === OTHER), 'uploads go to the new firm');
         }
-        ok('a settings file that cannot be written during a change of firm: the old pair stays, or no token at all');
+        ok('a sign-in during a slow startup check is not replaced by its result');
 
         // Any other scheme is not a deep link: the token in it is never read.
         await launch({});

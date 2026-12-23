@@ -150,14 +150,22 @@ async function confirmConnection(serverUrl, firmName = '') {
     return response === 1;
 }
 
-// After the user confirmed. A token is only ever stored with its own server:
-// if the address cannot be saved, the token goes too.
+// After the user confirmed. When the server changes, the old address goes
+// first and the new one is written last: whatever interrupts this, a token is
+// never stored beside another server's address, and with no address the app
+// sends nothing. If the address cannot be removed, nothing has changed.
 async function completeSignIn(serverUrl, token) {
-    const { remembered } = await auth.saveToken(token);
+    const changing = auth.getServerUrl() !== serverUrl;
+    if (changing) auth.forgetServerUrl();
+    let remembered;
     try {
+        ({ remembered } = await auth.saveToken(token));
         auth.saveServerUrl(serverUrl);
     } catch (err) {
-        await auth.clearToken().catch(e => debugLog(`[auth] Could not clear the token: ${e.message}`));
+        if (changing) {
+            await auth.clearToken().catch(e => debugLog(`[auth] Could not clear the token: ${e.message}`));
+            if (connected) endSession();
+        }
         throw err;
     }
     uploader.configure(serverUrl, token);
@@ -352,6 +360,10 @@ app.whenReady().then(async () => {
                 + 'Nothing was removed. Restart the app to try again, or sign in below.',
         };
     }
+    // The tray allows a sign-in while the check waits for the network. That
+    // sign-in is newer than this answer and has started everything itself.
+    if (connected) return;
+
     if (decision.action === 'login') {
         startupNotice = decision.notice || null;
         showLogin();
@@ -547,12 +559,21 @@ function refreshTraySoon() {
 }
 
 async function signOut() {
+    connected = false;
     watcher.stop();
+    await auth.clearToken();
+    endSession();
+}
+
+// Everything but the stored token, which the caller has dealt with.
+function endSession() {
+    connected = false;
+    watcher.stop();
+    uploader.reset();
+    if (signInPrefill) signInPrefill.notice = null;
     // Files may land while signed out, and "seen" does not move then: the
     // first watch after the next sign-in compares the folder with it again.
     existingOffered = false;
-    connected = false;
-    await auth.clearToken();
     updateTrayMenu('disconnected');
 
     if (migrationWindow && !migrationWindow.isDestroyed()) {

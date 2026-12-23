@@ -125,6 +125,11 @@ function configure(serverUrl, token) {
     apiClient = createApiClient(serverUrl, token);
 }
 
+// After a sign-out: the client in memory holds the token.
+function reset() {
+    apiClient = null;
+}
+
 // Never throws: the 30s reconnect loop and startup both call this, and a
 // rejection there has nowhere to go.
 async function verifyToken() {
@@ -217,5 +222,5 @@ async function uploadFile(filePath, clientId, folderPath, filename) {
 
 module.exports = {
     createApiClient, HostRejectedError, isCertificateError, describeCertificateError,
-    configure, verifyToken, verifyTokenWith, searchClients, fetchFolders, uploadFile,
+    configure, reset, verifyToken, verifyTokenWith, searchClients, fetchFolders, uploadFile,
 };
