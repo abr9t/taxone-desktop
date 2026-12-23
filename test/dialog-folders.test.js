@@ -54,9 +54,20 @@ async function main() {
     }
     assert.strictEqual(dialogs, 3);
     console.log('  ok  every file and folder dialog names where it starts');
+
+    // Both helpers are async: a dialog given a promise does not open.
+    const ipc = fs.readFileSync(path.join(src, 'migration-ipc.js'), 'utf8');
+    const calls = [...ipc.matchAll(/(await )?\b(?:lastFolder|savePath)\(/g)];
+    assert.strictEqual(calls.length, 2);
+    assert.ok(calls.every(call => call[1]), 'await lastFolder() and savePath()');
+    console.log('  ok  the dialogs wait for the remembered folder');
 }
 
-main().catch(err => {
+// Red until main() finishes: Node exits 0 when a promise it awaits never settles.
+process.exitCode = 1;
+main().then(() => {
+    process.exitCode = 0;
+}, err => {
     console.error(err);
     process.exit(1);
 });
