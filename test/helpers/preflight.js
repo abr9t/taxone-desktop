@@ -5,7 +5,7 @@
  */
 const REQUIRED = {
     'electron-updater': 'test/updater.test.js (the real NsisUpdater)',
-    'js-yaml': 'test/release-config, protocol, brand-assets and audit-gate.test.js (read the build and workflow YAML)',
+    'js-yaml': 'test/release-config.test.js, protocol.test.js, brand-assets.test.js and audit-gate.test.js (read the build and workflow YAML)',
     axios: 'src/uploader.js (the API client under test)',
     'form-data': 'src/uploader.js (multipart uploads)',
 };
