@@ -6,6 +6,7 @@
   "main": "src/main.js",
   "scripts": {
     "test": "node test/run-all.js",
+    "audit:gate": "node scripts/npm-audit-gate.js",
     "start": "electron .",
     "dev": "node scripts/dev.js",
     "build": "electron-builder --win --publish never",
@@ -16,17 +17,23 @@
   "license": "UNLICENSED",
   "private": true,
   "devDependencies": {
-    "cross-env": "^7.0.3",
-    "electron": "^33.0.0",
-    "electron-builder": "^25.0.0",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.1",
     "png2icons": "^2.0.1"
   },
   "dependencies": {
-    "axios": "^1.7.0",
+    "axios": "1.22.0",
     "chokidar": "^4.0.0",
     "electron-store": "^8.2.0",
-    "electron-updater": "6.8.9",
+    "electron-updater": "6.8.11",
+    "form-data": "4.0.7",
     "keytar": "^7.9.0",
     "xlsx": "^0.18.5"
+  },
+  "overrides": {
+    "semver@^7.0.0": "7.8.6"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

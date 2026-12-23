@@ -1067,6 +1067,7 @@ ipcMain.handle('settings:browse-folder', async () => {
     const result = await dialog.showOpenDialog({
         properties: ['openDirectory', 'createDirectory'],
         title: 'Select Watch Folder',
+        defaultPath: watcher.getWatchPath(),
     });
     if (result.canceled) return null;
     return result.filePaths[0];

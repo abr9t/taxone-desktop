@@ -22,15 +22,11 @@
 - App icons (assets/) still show the TaxOne "T".
 - preload.js defines searchClients twice in the window.taxone bridge (identical,
   so harmless, but the second silently wins).
-- uploader.js requires form-data, which package.json does not declare; it only
-  arrives as a transitive dependency of axios. Declare it.
 - Route API requests through Electron's net module (Chromium stack: Windows
   certificate store and system proxy), so firms whose network re-signs TLS work
   without IT exempting the host. Until then such networks get the "could not
   verify the security certificate" message. A later Electron on Node >= 23.8
   could alternatively use --use-system-ca.
-- cross-env is an unused devDependency since npm run dev moved to
-  scripts/dev.js. Remove it (lockfile change).
 - Server allowlist: only single-label https://<firm>.quework.app is accepted.
   A firm on a custom domain or any other host is signed out on upgrade (host
   and token removed) and cannot sign in until a release widens the allowlist.
