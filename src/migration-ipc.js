@@ -156,7 +156,7 @@ function registerMigrationIPC(queue, getWindow, uploader) {
         const win = getWindow() || BrowserWindow.getFocusedWindow();
         const result = await dialog.showSaveDialog(win, {
             title: 'Export Queue',
-            defaultPath: savePath('export', 'quework-queue-export.xlsx'),
+            defaultPath: await savePath('export', 'quework-queue-export.xlsx'),
             filters: [{ name: 'Excel', extensions: ['xlsx'] }],
         });
 
@@ -173,7 +173,7 @@ function registerMigrationIPC(queue, getWindow, uploader) {
         const result = await dialog.showOpenDialog(win, {
             properties: ['openDirectory'],
             title: 'Select Folder',
-            defaultPath: lastFolder('upload'),
+            defaultPath: await lastFolder('upload'),
         });
         if (result.canceled || result.filePaths.length === 0) return null;
         rememberFolder('upload', path.dirname(result.filePaths[0]));
