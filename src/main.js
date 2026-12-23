@@ -85,6 +85,9 @@ let startupNotice = null;
 // The address a connect link asked for, { url, notice }: shown in the sign-in
 // window, never stored. Gone once that window closes.
 let signInPrefill = null;
+// Signed in and running. A stored token alone does not say so: the server may
+// have stopped accepting it.
+let connected = false;
 const signInRequests = createSignInRequests();
 
 // Queue of files pending confirmation — managed here, not in renderer
@@ -135,7 +138,8 @@ async function confirmConnection(serverUrl, firmName = '') {
     const { response } = await dialog.showMessageBox({
         type: 'question',
         buttons: ['Cancel', 'Connect'],
-        defaultId: 1,
+        // Changing firms takes a deliberate click.
+        defaultId: current && current !== serverUrl ? 0 : 1,
         cancelId: 0,
         title: 'Connect Quework Desktop',
         message: firmName ? `Connect to ${firmName}?` : 'Connect to this Quework address?',
@@ -146,15 +150,21 @@ async function confirmConnection(serverUrl, firmName = '') {
     return response === 1;
 }
 
-// After the user confirmed. Token first: saveToken() throws if the settings
-// file cannot be written, and then nothing here has changed.
+// After the user confirmed. A token is only ever stored with its own server:
+// if the address cannot be saved, the token goes too.
 async function completeSignIn(serverUrl, token) {
     const { remembered } = await auth.saveToken(token);
-    auth.saveServerUrl(serverUrl);
+    try {
+        auth.saveServerUrl(serverUrl);
+    } catch (err) {
+        await auth.clearToken().catch(e => debugLog(`[auth] Could not clear the token: ${e.message}`));
+        throw err;
+    }
     uploader.configure(serverUrl, token);
     startupNotice = null;
     signInPrefill = null;
     signInRequests.clear();
+    connected = true;
 
     startWatching();
     initMigrationQueue();
@@ -181,8 +191,7 @@ async function handleConnectLink(parsed) {
     }
 
     const current = auth.getServerUrl();
-    const signedIn = !!(current && await auth.getToken());
-    if (signedIn && (!asked || asked === current)) {
+    if (connected && (!asked || asked === current)) {
         showMigrationTool();
         return;
     }
@@ -190,16 +199,13 @@ async function handleConnectLink(parsed) {
     if (asked) {
         signInPrefill = {
             url: asked,
-            notice: signedIn
+            notice: connected
                 ? `Quework Desktop is connected to ${new URL(current).host}. `
                     + `To switch to ${new URL(asked).host}, sign in below. Otherwise close this window.`
                 : null,
         };
     }
-    showLogin();
-    if (asked && loginWindow && !loginWindow.isDestroyed()) {
-        loginWindow.webContents.send('sign-in-refresh');
-    }
+    showLogin({ refresh: !!asked });
 }
 
 async function handleAuthUrl(url) {
@@ -363,6 +369,7 @@ app.whenReady().then(async () => {
         showLogin();
         return;
     }
+    connected = true;
     startWatching();
     initMigrationQueue();
     showMigrationTool();
@@ -544,6 +551,7 @@ async function signOut() {
     // Files may land while signed out, and "seen" does not move then: the
     // first watch after the next sign-in compares the folder with it again.
     existingOffered = false;
+    connected = false;
     await auth.clearToken();
     updateTrayMenu('disconnected');
 
@@ -551,7 +559,7 @@ async function signOut() {
         migrationWindow.webContents.send('migration:auth-changed', false);
     }
 
-    showLogin();
+    showLogin({ refresh: true });
 }
 
 // Quitting drops the files waiting in the confirm window (they are only in
@@ -789,8 +797,10 @@ function createWindow(htmlFile, opts = {}) {
     return win;
 }
 
-function showLogin() {
+// refresh: an open sign-in window starts over with the current address.
+function showLogin({ refresh = false } = {}) {
     if (loginWindow && !loginWindow.isDestroyed()) {
+        if (refresh) loginWindow.webContents.send('sign-in-refresh');
         loginWindow.focus();
         return;
     }

@@ -1256,7 +1256,9 @@ Expected: two PASS lines naming the same `Quework Desktop.exe`.
       → "This link was ignored", `serverUrl` unchanged.
 - [ ] **New scheme, host change.** Win+R:
       `quework-desktop://connect?url=https://otherfirm.quework.app`
-      → "Change Quework server?". **Cancel it.** `serverUrl` unchanged.
+      → up to v1.4.1: "Change Quework server?", **Cancel it**. From v1.6.0:
+      the sign-in window opens with that address (see section 10). Either way
+      `serverUrl` is unchanged.
 - [ ] **Browser sign-in** (Settings → Sign out first, then "Sign in with
       Browser"): the browser page hands back to the app and it signs in. Before
       the web switch the page uses `taxone-desktop://`; after it,
@@ -1396,7 +1398,7 @@ if ($names -contains '_token') { 'FAIL' } elseif ($kc -ge 1 -or $names -contains
 - [ ] Win+R: `quework-desktop://connect?url=https://otherfirm.quework.app`
       while signed in: the sign-in window opens with that address and says
       which firm you are connected to. Close it: File Upload still says your
-      firm. (This replaces the "host change" step in section 7.)
+      firm.
 - [ ] **Paste token manually** with a wrong token: "Invalid token".
 
 **Packages** (new Electron and installer)

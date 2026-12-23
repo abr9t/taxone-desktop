@@ -41,6 +41,7 @@ function freshSeen() {
 
 let dialogResponse = 0; // the button index every dialog answers with
 const safe = fakeSafeStorage();
+let launchWithEncryption = true;
 
 // ─── Fake Electron ────────────────────────────────────────────────
 let readyResolve;
@@ -207,7 +208,7 @@ async function launch({ serverUrl, token, move = false }) {
     moveAfterUpload = move;
     rec.control.gate = null;
     dialogResponse = 0;
-    safe.control.available = true;
+    safe.control.available = launchWithEncryption;
     handlers = {};
     appListeners = {};
     if (serverUrl) stubs.store.set('serverUrl', serverUrl);
@@ -378,7 +379,8 @@ async function main() {
         assert.match(await handlers['auth:get-startup-notice'](), /connected to caputa\.quework\.app.*switch to otherfirm\.quework\.app/);
         {
             const win = seen.windows.find(w => w.file === 'login.html');
-            assert.ok(win.sent.some(([ch]) => ch === 'sign-in-refresh'));
+            await follow(`quework-desktop://connect?url=${encodeURIComponent(OTHER)}`);
+            assert.ok(win.sent.some(([ch]) => ch === 'sign-in-refresh'), 'an open window starts over');
             win.close();
             assert.strictEqual(await handlers['auth:get-sign-in-url'](), NEW, 'gone once the window closes');
             assert.strictEqual(await handlers['auth:get-startup-notice'](), null);
@@ -415,6 +417,78 @@ async function main() {
         assert.deepStrictEqual(seen.windows.map(w => w.file), ['login.html']);
         assert.match(await handlers['auth:get-startup-notice'](), /sign-in has ended.*90 days/);
         ok('startup with a sign-in the server refuses: the sign-in window says why');
+
+        // The way back from Quework in the browser: the sign-in window, not a
+        // File Upload window that is not running.
+        await follow(`quework-desktop://connect?url=${encodeURIComponent(NEW)}`);
+        assert.deepStrictEqual(seen.windows.map(w => w.file), ['login.html']);
+        assert.match(await handlers['auth:get-startup-notice'](), /sign-in has ended/, 'still says why');
+        await follow(`quework-desktop://connect?url=${encodeURIComponent(OTHER)}`);
+        assert.doesNotMatch(await handlers['auth:get-startup-notice'](), /is connected to/);
+        ok('a connect link after the sign-in ended: the sign-in window');
+
+        rec.control.failWith = Object.assign(new Error('403'), { response: { status: 403 } });
+        try {
+            await launch({ serverUrl: NEW, token: 'tok' });
+        } finally {
+            rec.control.failWith = null;
+        }
+        assert.match(await handlers['auth:get-startup-notice'](), /not accepting this sign-in at the moment/);
+        assert.strictEqual(stubs.keychain.get(KEY), 'tok');
+        ok('startup with a 403 (a locked firm): does not claim the sign-in ended');
+
+        {
+            const keytar = require('keytar');
+            const { getPassword, setPassword } = keytar;
+            keytar.getPassword = async () => { throw new Error('keychain busy'); };
+            try {
+                await launch({ serverUrl: NEW });
+                stubs.keychain.set(KEY, 'tok');
+                await new Promise(r => setTimeout(r, 700));
+            } finally {
+                keytar.getPassword = getPassword;
+            }
+            assert.match(await handlers['auth:get-startup-notice'](), /could not read your saved sign-in.*Nothing was removed/);
+            assert.strictEqual(stubs.keychain.get(KEY), 'tok');
+            ok('startup with an unreadable keychain: says so, removes nothing');
+
+            // An older version's copy on a PC that can store nothing safely.
+            keytar.setPassword = async () => { throw new Error('keychain locked'); };
+            launchWithEncryption = false;
+            try {
+                await launch({ serverUrl: NEW, token: 'tok' });
+            } finally {
+                keytar.setPassword = setPassword;
+                launchWithEncryption = true;
+            }
+            assert.deepStrictEqual(seen.windows.map(w => w.file), ['migration.html'], 'still signed in');
+            assert.ok(seen.notifications.some(n => /sign in again after a restart/.test(n.body)));
+            assert.strictEqual(stubs.store.has('_token') || stubs.store.has('_tokenEncrypted'), false);
+            ok('startup when the old copy has no safe place: resumes for this run and says so');
+        }
+
+        // The settings file fails while changing firms: a token is never left
+        // with the other firm's address.
+        for (const failing of ['_keychainTokenRevoked', 'serverUrl']) {
+            await launch({ serverUrl: NEW, token: 'tok' });
+            const state = await startBrowserSignIn(OTHER);
+            dialogResponse = 1;
+            const realSet = stubs.store.set;
+            stubs.store.set = function (key, val) {
+                if (key === failing) throw new Error('EPERM: settings file locked');
+                return realSet.call(this, key, val);
+            };
+            try {
+                await follow(authLink('quework-desktop', { state, url: OTHER }));
+            } finally {
+                stubs.store.set = realSet;
+            }
+            assert.strictEqual(seen.dialogs[0].defaultId, 0, 'changing firms: Enter does not connect');
+            assert.match(seen.errorBoxes[0], /Could not finish signing in/);
+            assert.strictEqual(stubs.store.get('serverUrl'), NEW);
+            assert.strictEqual(stubs.keychain.get(KEY), failing === 'serverUrl' ? undefined : 'tok', `${failing}: token`);
+        }
+        ok('a settings file that cannot be written during a change of firm: the old pair stays, or no token at all');
 
         // Any other scheme is not a deep link: the token in it is never read.
         await launch({});
@@ -501,7 +575,7 @@ async function main() {
         assert.strictEqual(seen.queues + seen.watchStarts + reconnectLoops(), 0, 'nothing started');
         assertUpdatesStarted('startup threw');
         assert.strictEqual(stubs.store.get('serverUrl'), NEW, 'host kept');
-                assert.strictEqual(stubs.keychain.get('TaxOneDesktop/api-token'), 'tok', 'keychain token kept');
+        assert.strictEqual(stubs.keychain.get('TaxOneDesktop/api-token'), 'tok', 'keychain token kept');
         ok("getToken's flag read throws: sign-in window with the error, nothing cleared, nothing sent; updates still start");
     }
 

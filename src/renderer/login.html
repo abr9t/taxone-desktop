@@ -241,6 +241,12 @@
         const tokenSubmitBtn = document.getElementById('tokenSubmitBtn');
 
         async function init() {
+            document.getElementById('loginContent').style.display = '';
+            document.querySelector('.help').style.display = '';
+            document.getElementById('successState').style.display = 'none';
+            document.getElementById('token').value = '';
+            tokenSubmitBtn.disabled = false;
+            tokenSubmitBtn.textContent = 'Connect';
             const serverUrl = await window.taxone.getSignInUrl();
             if (serverUrl) {
                 document.getElementById('serverUrl').value = serverUrl;
@@ -254,7 +260,7 @@
             }
         }
         init();
-        // A connect link arrived while this window was open.
+        // A connect link or a sign-out while this window was open.
         window.taxone.onSignInRefresh(init);
 
         function showError(msg) {

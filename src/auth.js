@@ -101,7 +101,16 @@ function keychainRevoked() {
     return keychainRevokedThisRun || !!store.get(KEYCHAIN_REVOKED);
 }
 
+// True when the last getToken() found a saved token it could not read, as
+// opposed to none.
+let unreadable = false;
+
+function savedSignInUnreadable() {
+    return unreadable;
+}
+
 async function getToken() {
+    unreadable = false;
     if (memoryToken) return memoryToken;
 
     // Still there only if migrateStoredToken() has not run or could not
@@ -123,7 +132,8 @@ async function readKeychain() {
             return await keytar.getPassword(SERVICE_NAME, ACCOUNT_NAME);
         } catch (err) {
             debugLog(`[auth] Could not read the keychain: ${err.message}`);
-            if (!last) await new Promise(resolve => setTimeout(resolve, KEYCHAIN_RETRY_MS));
+            if (last) unreadable = true;
+            else await new Promise(resolve => setTimeout(resolve, KEYCHAIN_RETRY_MS));
         }
     }
     return null;
@@ -133,12 +143,16 @@ async function readEncryptedToken() {
     const stored = store.get(ENCRYPTED_TOKEN, null);
     if (!stored) return null;
     const safeStorage = await encryption();
-    if (!safeStorage) return null;
+    if (!safeStorage) {
+        unreadable = true;
+        return null;
+    }
     try {
         const { result } = await safeStorage.decryptStringAsync(Buffer.from(stored, 'base64'));
         return result || null;
     } catch (err) {
         debugLog(`[auth] Could not decrypt the stored token: ${err.message}`);
+        unreadable = true;
         return null;
     }
 }
@@ -172,12 +186,19 @@ async function encryptToken(token) {
 
 /**
  * Stores the token and removes every other copy. The unencrypted copy an
- * older version left goes last, so a failure on the way loses nothing; it
- * throws if the settings file cannot be written.
+ * older version left goes last, so a failure on the way loses nothing.
+ *
+ * Throws if the settings file cannot be written. The keychain is marked "do
+ * not read" before it is touched: a locked file fails there, with nothing
+ * changed, and a failure further on leaves a new token that is not used
+ * rather than one paired with the old server.
  * @returns {Promise<{remembered: boolean}>} remembered is false when the
  *          token is only in memory, so the user signs in again after a restart
  */
 async function saveToken(token) {
+    store.set(KEYCHAIN_REVOKED, true);
+    keychainRevokedThisRun = true;
+
     if (await writeToKeychain(token)) {
         store.delete(KEYCHAIN_REVOKED);
         keychainRevokedThisRun = false;
@@ -187,10 +208,7 @@ async function saveToken(token) {
         return { remembered: true };
     }
 
-    // The keychain may still hold an older token.
-    keychainRevokedThisRun = true;
-    store.set(KEYCHAIN_REVOKED, true);
-
+    // The keychain may still hold an older token, so it stays marked.
     const encrypted = await encryptToken(token);
     if (encrypted) {
         store.set(ENCRYPTED_TOKEN, encrypted);
@@ -233,12 +251,13 @@ async function clearToken() {
         try {
             store.delete(ENCRYPTED_TOKEN);
         } finally {
-            if (keytar) {
-                try {
-                    await keytar.deletePassword(SERVICE_NAME, ACCOUNT_NAME);
-                } catch (err) {
-                    revokeKeychainToken(err);
-                }
+            try {
+                // Without keytar this run cannot reach an entry that an
+                // earlier run may have left, so mark it instead.
+                if (!keytar) throw new Error('keytar is not available');
+                await keytar.deletePassword(SERVICE_NAME, ACCOUNT_NAME);
+            } catch (err) {
+                revokeKeychainToken(err);
             }
         }
     }
@@ -462,7 +481,7 @@ async function enforcePersistedServerUrl() {
 }
 
 module.exports = {
-    getToken, saveToken, clearToken, migrateStoredToken,
+    getToken, saveToken, clearToken, migrateStoredToken, savedSignInUnreadable,
     getServerUrl, saveServerUrl, validateServerUrl,
     migrateLegacyHost, enforcePersistedServerUrl,
 };

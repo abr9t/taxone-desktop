@@ -144,6 +144,33 @@ async function main() {
         ok('nothing to move: nothing changes');
     }
 
+    {
+        // Interrupted between the keychain and the settings file: the new
+        // token is not used, so it cannot meet the old server.
+        const auth = fresh({ keychain: 'secret-old' });
+        const realDelete = stubs.store.delete;
+        stubs.store.delete = () => { throw new Error('EPERM: settings file locked'); };
+        try {
+            await assert.rejects(auth.saveToken('secret-new'), /EPERM/);
+        } finally {
+            stubs.store.delete = realDelete;
+        }
+        assert.strictEqual(stubs.keychain.get(KEY), 'secret-new', 'precondition: the keychain was written');
+        assert.strictEqual(await auth.getToken(), null);
+        assert.strictEqual(await restart().getToken(), null);
+
+        const again = fresh({ keychain: 'secret-old' });
+        const realSet = stubs.store.set;
+        stubs.store.set = () => { throw new Error('EPERM: settings file locked'); };
+        try {
+            await assert.rejects(again.saveToken('secret-new'), /EPERM/);
+        } finally {
+            stubs.store.set = realSet;
+        }
+        assert.strictEqual(await again.getToken(), 'secret-old', 'locked from the start: nothing changed');
+        ok('settings file locked while saving: the old sign-in or none, never the new token on its own');
+    }
+
     // ─── Clearing and reading ──────────────────────────────────────
     {
         const auth = fresh();
@@ -173,11 +200,17 @@ async function main() {
         const auth = fresh();
         stubs.store.set('_tokenEncrypted', Buffer.from('garbage').toString('base64'));
         assert.strictEqual(await auth.getToken(), null);
+        assert.strictEqual(auth.savedSignInUnreadable(), true);
+        assert.strictEqual(await fresh().getToken(), null);
+        assert.strictEqual(require('../src/auth').savedSignInUnreadable(), false, 'nothing stored is not unreadable');
         ok('an encrypted copy that cannot be decrypted counts as signed out');
     }
 }
 
+// Red until main() finishes: Node exits 0 when a promise it awaits never settles.
+process.exitCode = 1;
 main().then(() => {
+    process.exitCode = 0;
     stubs.restore();
     console.log('');
     console.log(`${passed} passed`);

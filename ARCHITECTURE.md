@@ -224,11 +224,14 @@ The tray flyout exposes `window.quework` (four calls: `getState`, `onState`, `ac
   1. the OS keychain via keytar (`TaxOneDesktop` / `api-token`), read back after every save;
   2. if that fails, `_tokenEncrypted` in the settings file, encrypted by Electron's asynchronous `safeStorage`;
   3. if that is not available either, memory: signed in until the app closes. `saveToken()` returns `{ remembered: false }` and the user is told
+- A save marks the keychain "do not read" (`_keychainTokenRevoked`) before touching it and lifts the mark when the new token is in, so an interrupted save never pairs a token with the wrong server. If the address then cannot be saved, the token is cleared too
 - A save removes every other copy. `migrateStoredToken()` runs at startup, after the host check: it moves the `_token` that versions before 1.6.0 kept in the settings file (always their newest copy, so it wins over a different keychain entry). If it cannot finish, `_token` stays readable and the next launch tries again
 - Server URL stored in `electron-store` (store name: `taxone-settings`). Every write goes through `auth.validateServerUrl()` — an allowlist, not a normalizer — see [Server URL validation](#server-url-validation). `saveServerUrl()` throws rather than storing a host that fails it
 - Token verified on app start via `GET /api/desktop/clients?search=&limit=1`
   - `'ok'` → proceed with cached credentials, open File Upload window
-  - `'auth_error'` (401/403) → show login, saying the sign-in has ended
+  - `'sign_in_ended'` (401) → show login, saying the sign-in has ended
+  - `'refused'` (403, e.g. the firm's subscription has ended) → show login, pointing to Quework in the browser
+  - `'auth_error'` (no token to send) → show login; if a saved token could not be read (`savedSignInUnreadable()`), it says so and that nothing was removed
   - `'network_error'` → proceed anyway (offline-tolerant)
 - A token works until it is revoked in Quework or goes 90 days unused (the web app decides). While the app runs, a 401 reads "Your sign-in has ended. Sign out from the Quework tray icon, then sign in again."
 
@@ -245,7 +248,7 @@ The tray flyout exposes `window.quework` (four calls: `getState`, `onState`, `ac
 
 **2. `quework-desktop://connect` handler:**
 - Web app can link to `quework-desktop://connect?url=X` (or the legacy `taxone-desktop://connect?url=X`) to pre-fill server URL. The URL is validated and only fills in the sign-in window (`signInPrefill`, gone when the window closes); it is stored by a completed sign-in, never by the link
-- Signed in, and the link names no address or the current one: opens File Upload window
+- Connected (`connected` in `main.js`: resumed or signed in this run, not just a stored token), and the link names no address or the current one: opens File Upload window
 - Otherwise opens the login window with the address filled in; when signed in to another firm it says so
 
 **3. Manual token paste (fallback):**
@@ -579,7 +582,8 @@ registers both, let installs update, and only then switch the web app's links.
 
 A second scheme is a second way in, not a second set of rules. Every URL in
 either scheme goes through `handleAuthUrl()`, which refuses any other scheme,
-then the same `validateServerUrl()` allowlist and host-change dialog.
+then applies the same `validateServerUrl()` allowlist, sign-in code and
+"Connect to this firm?" question.
 `test/startup-gating.test.js` runs both schemes through the real `main.js`.
 
 ### The userData pin
@@ -738,8 +742,9 @@ The IPC handlers registered at load (search, folders, upload) still answer, but
 `getClient()` finds no host or token and sends nothing.
 
 A failed token check is not a rejection. `tls_error` and `network_error` resume
-with the host and the token kept; only `auth_error` (401/403)
-and `host_rejected` open the sign-in window.
+with the host and the token kept; only `sign_in_ended`
+(401), `refused` (403), `auth_error` (no token) and `host_rejected` open the
+sign-in window.
 
 **Stop is not delete.** Only a `validateServerUrl()` rejection removes the host
 and the token. If the check itself throws (a settings file locked for a moment,

@@ -54,7 +54,11 @@ ok('the header from a plain or AxiosHeaders object; 429 only');
     await assert.rejects(rejected(err), e => e === err && e.message === 'Quework is busy right now. Try again in 20 seconds.' && e.response.status === 429);
     const other = Object.assign(new Error('Request failed with status code 500'), { response: { status: 500, headers: {} } });
     await assert.rejects(rejected(other), e => e.message === 'Request failed with status code 500');
-    ok('the API client names a 429 and keeps the response; other errors are left alone');
+    const ended = Object.assign(new Error('401'), { response: { status: 401 } });
+    await assert.rejects(rejected(ended), e => /^Your sign-in has ended\./.test(e.message));
+    const locked = Object.assign(new Error('403'), { response: { status: 403 } });
+    await assert.rejects(rejected(locked), e => e.message === '403');
+    ok('the API client names a 429 and a 401, and keeps the response; other errors are left alone');
 
     console.log(`\n${passed} passed`);
 })().catch((e) => { console.error(e); process.exit(1); });

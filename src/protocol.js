@@ -22,8 +22,8 @@
 //
 // A scheme is a protocol anyone can put behind a link. Accepting a second one
 // adds a second way in, not a second set of rules: every URL either scheme
-// delivers goes through the same handleAuthUrl(), so the same host allowlist
-// and host-change dialog apply. See ARCHITECTURE.md, "Deep-link schemes".
+// delivers goes through the same handleAuthUrl(), so the same host allowlist,
+// sign-in code and "Connect to this firm?" question apply. See ARCHITECTURE.md, "Deep-link schemes".
 
 const PRIMARY_SCHEME = 'quework-desktop';
 const LEGACY_SCHEME = 'taxone-desktop';

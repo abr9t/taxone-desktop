@@ -2,6 +2,10 @@ const { debugLog } = require('./debug-log');
 
 const SIGN_IN_ENDED = 'Your sign-in has ended. This happens when Quework Desktop has not been used '
     + 'for 90 days, or when the sign-in was removed in Quework. Sign in again to continue.';
+const REFUSED = 'Quework is not accepting this sign-in at the moment. Open Quework in your browser to see '
+    + "your firm's account status, or sign in again below.";
+const UNREADABLE = 'Quework Desktop could not read your saved sign-in, so it has not connected. '
+    + 'Nothing was removed. Restart the app to try again, or sign in below.';
 
 /**
  * What the app does at launch, once the one-time migrations have run.
@@ -49,11 +53,14 @@ async function resolveStartup({ auth, uploader, log = debugLog }) {
 
     const { remembered } = await auth.migrateStoredToken();
     const token = await auth.getToken();
-    if (!token || !host.url) return { action: 'login' };
+    const signedOut = () => ({ action: 'login', ...(auth.savedSignInUnreadable() ? { notice: UNREADABLE } : {}) });
+    if (!token || !host.url) return signedOut();
 
     const status = await uploader.verifyToken();
     if (status === 'host_rejected') return { action: 'login' };
-    if (status === 'auth_error') return { action: 'login', notice: SIGN_IN_ENDED };
+    if (status === 'auth_error') return signedOut();
+    if (status === 'sign_in_ended') return { action: 'login', notice: SIGN_IN_ENDED };
+    if (status === 'refused') return { action: 'login', notice: REFUSED };
 
     return { action: 'resume', serverUrl: host.url, token, status, ...(remembered ? {} : { remembered }) };
 }

@@ -144,8 +144,11 @@ async function verifyToken() {
         if (isCertificateError(err)) return 'tls_error';
         const status = err.response?.status;
         console.error('[verifyToken] failed:', status || err.code || err.message);
-        // 401/403 = token is invalid → must re-login
-        if (status === 401 || status === 403) return 'auth_error';
+        // 401: the token no longer works → must re-login
+        if (status === 401) return 'sign_in_ended';
+        // 403: the token is known but may not be used now, e.g. a firm whose
+        // subscription has ended.
+        if (status === 403) return 'refused';
         // Network/SSL/timeout = server unreachable → don't force re-login
         return 'network_error';
     }

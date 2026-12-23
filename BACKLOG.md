@@ -13,9 +13,6 @@
   tray flyout shows it with a Resume button, so it is no longer silent); history rewrites
   a 5,000-entry file on every update (a leftover .tmp from April suggests atomic
   writes have failed before). Consider capping/archiving history.
-- keytar fell back to the electron-store _token on at least one machine, so the
-  bearer token is in plaintext in taxone-settings.json. ARCHITECTURE.md claims
-  tokens are never plaintext on disk. Find out why the fallback fired.
 - Desktop consent screen lists "Scan documents" and "Print files" permissions for
   Phase 2/3 features that do not exist yet. The page is in the web repo
   (abr9t/taxone resources/views/desktop/authorize.blade.php): fix it there.
